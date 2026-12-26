@@ -338,36 +338,12 @@ private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert
   let helpers := c.helpers.zipIdx
   func s!"{name}Fn_0" c.entry ++
   "".intercalate (helpers.map fun (h, i) => func s!"{name}Fn_{i + 1}" h.2) ++
+  s!"def {name}Need : _root_.LeanSVM.Compiler.AllocBound.AllocCert :=\n  " ++
+  fmtCompact 2 s!"⟨{reprStr c.need.entry}, {reprStr c.need.helpers}⟩" ++ "\n\n" ++
   s!"def {name} : {r}SpillProgCert where\n" ++
   s!"  frameLo := {reprStr c.frameLo}\n  entry := {name}Fn_0\n  helpers :=\n    " ++
   wrapLines 4 116 ("[" ++ ", ".intercalate (helpers.map fun (h, i) => s!"({reprStr h.1}, {name}Fn_{i + 1})") ++ "]") ++
-  s!"\n  useAccWalk := {reprStr c.useAccWalk}\n  allocLo := {reprStr c.allocLo}\n\n"
-
-/-- `checkAllocBound` in steps (`AllocBound.checkAllocBound_of_fixpoint`), as theorem `name`. -/
-private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth : Nat) : String := Id.run do
-  let a := "_root_.LeanSVM.Compiler.AllocBound."
-  let cap := AllocBound.room maxDepth + 1
-  let start : AllocBound.AllocCert := ⟨#[], []⟩
-  let lit (c : AllocBound.AllocCert) := fmtCompact 2 s!"⟨{reprStr c.entry}, {reprStr c.helpers}⟩"
-  let def_ (i : Nat) (c : AllocBound.AllocCert) := s!"def {name}Cert_{i} : {a}AllocCert :=\n  {lit c}\n\n"
-  let mut c := start
-  let mut steps := 0
-  let mut out := def_ 0 start
-  while AllocBound.round p cap c != c && steps ≤ AllocBound.blockCount p do
-    c := AllocBound.round p cap c
-    out := out ++ def_ (steps + 1) c ++
-      s!"theorem {name}Step_{steps} : {a}round {prog} ({a}room {depth} + 1) {name}Cert_{steps}\n" ++
-      s!"    = {name}Cert_{steps + 1} := by decide +kernel\n\n"
-    steps := steps + 1
-  -- One theorem per suffix, stated so that the elaborator matches names and never evaluates a round.
-  let tail := "".intercalate ((List.range (steps + 1)).reverse.map fun i =>
-    let count := if i == steps then "0" else s!"({steps - i - 1} + 1)"
-    s!"theorem {name}Tail_{i} : {a}rounds {prog} ({a}room {depth} + 1) {count} {name}Cert_{i} = {name}Cert_{steps} :=\n" ++
-    (if i == steps then "  rfl\n\n" else s!"  {a}rounds_cons {name}Step_{i} {name}Tail_{i + 1}\n\n"))
-  return out ++ tail ++
-    s!"theorem {name} : {a}checkAllocBound {prog} {depth} = true :=\n" ++
-    s!"  {a}checkAllocBound_of_fixpoint (c := {name}Cert_{steps}) (by decide +kernel)\n" ++
-    s!"    {name}Tail_0 (by decide +kernel) (by decide +kernel)\n\n"
+  s!"\n  useAccWalk := {reprStr c.useAccWalk}\n  allocLo := {reprStr c.allocLo}\n  need := {name}Need\n\n"
 
 /-- The text of a spill check in three places. `data` are definitions that go with the certificate's data,
     each of `units` needs that data only and may be compiled apart, and `compose` puts them together. -/
@@ -563,7 +539,6 @@ private def renderCellFields (param : VReg) : String :=
     and its certificates by `ec`, `hs` and `prog`, which the data must define. Theorem `name` states them by
     `goalEc`, `goalHs` and `goalProg`, the same values. -/
 private def renderSpillChecks (name frame ec hs cert prog goalEc goalHs goalProg : String) (maxDepth : Nat)
-    (allocates : Bool)
     (data : Nat → Option (SpillReachability.SpillNodeData × SpillReachability.SpillFuncCert × Func))
     (certV : SpillReachability.SpillProgCert) (p : Program) : SpillText :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
@@ -582,14 +557,8 @@ private def renderSpillChecks (name frame ec hs cert prog goalEc goalHs goalProg
       else whole u
     | none => whole u
   let head :=
-    if allocates then
-      renderAllocBound s!"{name}Alloc" prog s!"{frame}.maxDepth" p maxDepth ++
-      s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
-      s!"    {sp} {cert} {prog} = true :=\n" ++
-      s!"  {r}spillProgHead_of_bound (by decide +kernel) {name}Alloc\n\n"
-    else
-      s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
-      s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n"
+    s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+    s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n"
   let nodes := (0 :: ((List.range n).filter called).map (· + 1)).map node
   let helper (i : Nat) : String :=
     if called i then s!"  | {i}, _ => Or.inr {name}Node_{i + 1}\n"
@@ -1179,14 +1148,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       let ec := "(_root_.LeanSVM.Compiler.CellCheck.noSpill normProg.entry)"
       let hs := "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)"
       renderSpillChecks "cellSpillCheck" "cellFrame" ec hs "cellSpill" "normProg" ec hs "normProg"
-        cellFrame.maxDepth true
+        cellFrame.maxDepth
         (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) cellSpill norm
     else ⟨"", [], ""⟩
   let certChecks : SpillText :=
     renderSpillChecks "certSpill" "frameCert" "entryCertSpec.toFuncCert" "(helperCertSpecs.map (·.toFuncCert))"
       "spillCert" "optProg" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))" "optReplay.optProg"
-      layout.maxDepth allocates
+      layout.maxDepth
       (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg)
       spillCert res.optProg
   -- The text is encoded in pieces from literals: the kernel appends byte arrays a byte at a time, and one
