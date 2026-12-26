@@ -948,7 +948,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         CellCheck.checkArity norm &&
         HostSafeCert.checkCertAllocMatch norm (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) do
-      throw "renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell"
+      throw ("renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell" ++
+        if HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c" then
+          ", or a call to another program passes account infos or signer seeds, which is not supported yet"
+        else "")
     unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
         HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
@@ -1050,9 +1053,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    fun _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkAllocSyscalls\n" ++
     "      (by decide +kernel) certSpill"
   let allocHostLine :=
-    "    fun _ _ hRic hSp hPriv _ => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++
+    "    fun _ _ hRic hSp hPriv _ invoke => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++
     "      certFrameLayout certFrames certSpill\n" ++
-    s!"      (entryParam := {entryParam}) (by kernel_rfl) (by kernel_rfl) hRic hSp hPriv"
+    s!"      (entryParam := {entryParam}) (by kernel_rfl) (by kernel_rfl) hRic hSp hPriv invoke"
   let (rodataHostLine, hostSafeLine) ←
     if allocates then
       pure (allocRodataLine, allocHostLine)
@@ -1060,7 +1063,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       pure
         ("    fun _ _ _ _ _ => .inl (" ++
           "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide +kernel))",
-         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure " ++
+         "    fun _ _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure " ++
          "(by decide +kernel)")
     else if useStatic then
       pure
@@ -1069,7 +1072,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           "      (fcert := frameCert) (ec := entryCertSpec.toFuncCert)\n" ++
           "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => _root_.False)\n" ++
           "      (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) hRo)",
-         "    fun _ _ _ hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
+         "    fun _ _ _ hSp _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
           "      (fcert := frameCert) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
           "      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel)")
     else
@@ -1077,7 +1080,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         ("    fun x s hRic hSp hRo => .inl (_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
           "      (fcert := frameCert) (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel)\n" ++
           s!"      (hSp ▸ by decide +kernel) hRo ({witness} x s hRic hSp))",
-         "    fun x s hRic hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
+         "    fun x s hRic hSp _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
           "      (fcert := frameCert) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
           s!"      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) ({witness} x s hRic hSp)")
   let header :=
@@ -1325,11 +1328,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    sysRodataOk :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ ",\n" ++
     (if allocates then
-      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound =>\n" ++
+      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound calls =>\n" ++
       "      _root_.LeanSVM.Compiler.CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
-      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound }\n\n"
+      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound calls }\n\n"
     else
-      "    cellClean := fun _ _ _ _ _ _ _ _ _ =>\n" ++
+      "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
     (if premise then "" else
       "-- That no label occurs twice is checked on numbers: comparing the names takes the kernel time and\n" ++
@@ -1356,6 +1359,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "        optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat)) = true := by\n" ++
       "  decide +kernel\n\n"
     else "") ++
+    -- The older statement is not written for a program that calls others.
+    (if HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c" then "" else
     "/-- Auditor-facing `ChainRefines`. Its premises are exactly the binders below. -/\n" ++
     "theorem chainRefines_of_tcb\n" ++
     (if premise then "    (hSys : SyscallWitness)\n" else "") ++
@@ -1373,8 +1378,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"      _root_.{entryDecl} :={if premise then " by" else ""}\n" ++
     (if premise then
       s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
-      s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm hTcb never\n\n"
-    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} certAsm hTcb never\n\n") ++
+      s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm (by decide +kernel) hTcb never\n\n"
+    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} certAsm (by decide +kernel) hTcb never\n\n")) ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return { header, base := dataDefs ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,

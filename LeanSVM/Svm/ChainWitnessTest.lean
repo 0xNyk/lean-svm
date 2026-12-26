@@ -264,8 +264,8 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
     [], false, none, ⟨#[], []⟩⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
-   fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
-   fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide)⟩
+   fun _ _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+   fun _ _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide)⟩
 
 /-! ## 3. `ChainRefines` -/
 
@@ -276,7 +276,7 @@ theorem witness_readInput_chainRefines :
     LeanSVM.Svm.ChainRefines readInputElf readInputText.bytes ByteArray.empty 0
       (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
   readInputFullCursorCert.toChainRefines readInputEntry (fun cpi => cpi = defaultCpiHandler)
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide +kernel)
     (fun cpi hEq => hEq ▸ defaultCpiHandler_respects_private _)
     readInput_sourceCorr
     (fun _ s errCode post _ hErr => by

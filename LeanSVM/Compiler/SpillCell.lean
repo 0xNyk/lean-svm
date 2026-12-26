@@ -294,6 +294,7 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_create_program_address" => cellSpan spHi (a 3) 32 && spillInBuffer (a 3)
   | "sol_try_find_program_address" =>
     cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1 && spillInBuffer (a 3) && spillInBuffer (a 4)
+  | "sol_invoke_signed_c" => a 2 == .const 0 && cellSpan spHi (a 0) 40
   | _ => false
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
@@ -462,6 +463,16 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
       cases hR
       rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) out]
       exact writeU8_away _ _ _ _ bumpOut
+  · simp only [Bool.and_eq_true, beq_iff_eq] at hOk
+    have count : v 2 = .const 0 := hOk.1
+    have zero : w 2 = 0 := by
+      have plain := (models 2).resolve_right fun op => op.2.1 _ count
+      rw [count] at plain
+      exact plain
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    rw [e3, zero] at hR
+    exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
   · cases hOk
 
 private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n : Nat}
@@ -481,6 +492,43 @@ private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : U
       omega
     · exact Or.inl (Classical.byContradiction fun nz => nz (absurd (op.1 _ _ hOk) (by omega)))
   | _ => simp [spillInBuffer, spillAddr] at hB
+
+/-- A call to another program that `syscallKeepsCell` accepts passes no info array and keeps its header off the
+cell. -/
+theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : Array VReg} {ir : IRState}
+    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hOk : syscallKeepsCell spHi env "sol_invoke_signed_c" args = true) :
+    (evalCallArgs ir args).2.2.1 = 0 ∧ ∀ i < 40, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
+      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i := by
+  let v (i : Nat) := (args[i]?.map env.get).getD .unknown
+  let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+    by_cases h : i < args.size
+    · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
+      exact hRegs _
+    · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
+        ↓reduceDIte]
+      exact Or.inl trivial
+  have e1 : (evalCallArgs ir args).1 = w 0 := rfl
+  have e3 : (evalCallArgs ir args).2.2.1 = w 2 := rfl
+  simp only [syscallKeepsCell, Bool.and_eq_true, beq_iff_eq] at hOk
+  obtain ⟨count, header⟩ := hOk
+  refine ⟨?_, fun i hi a ha ha' => ?_⟩
+  · have eq : v 2 = .const 0 := count
+    have plain : (v 2).Models sp frameLo (w 2) := (models 2).resolve_right fun op => op.2.1 _ eq
+    have inside := (spillRange_models sp frameLo (v 2) (w 2) plain).2
+    rw [eq] at inside
+    have zero : (w 2).toNat = 0 := by
+      simp only [spillRange] at inside
+      have : ((0 : UInt64).toNat : Int) = 0 := rfl
+      omega
+    rw [e3]
+    exact UInt64.toNat_inj.mp zero
+  · have plain : (v 0).Models sp frameLo (w 0) := (models 0).resolve_right fun op => by
+      have := op.1 _ _ header
+      omega
+    rw [e1]
+    exact (cellSpan_away hHi plain header ha ha').ne hi
 
 /-- A program-address call that `syscallKeepsCell` accepts writes nothing below the `alloc` buffers. -/
 theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
@@ -794,5 +842,19 @@ theorem Room.jump {maxDepth lo mem mem1 bytes bid tgt t} {need : Array Nat}
   have := le some
   have := room some
   omega
+
+/-- The records of the decoded infos array are 56 bytes apart. -/
+theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
+    ∀ (n : Nat) (p : UInt64) (info : CpiAccountInfo), info ∈ decodeCpiInfos mem p n →
+      ∃ k < n, info.infoPtr = p + UInt64.ofNat (56 * k)
+  | 0, _, _, h => by cases h
+  | n + 1, p, info, h => by
+    rcases List.mem_cons.mp h with rfl | h
+    · exact ⟨0, Nat.succ_pos _, (UInt64.add_zero p).symm⟩
+    obtain ⟨k, lt, eq⟩ := decodeCpiInfos_infoPtr mem n (p + 56) info h
+    refine ⟨k + 1, Nat.succ_lt_succ lt, ?_⟩
+    rw [eq, Nat.mul_succ, Nat.add_comm, UInt64.ofNat_add, UInt64.add_assoc]
+    rfl
+
 
 end LeanSVM.Compiler.SpillReachability
