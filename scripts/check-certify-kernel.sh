@@ -21,7 +21,7 @@ set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
+  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest
 
@@ -105,8 +105,9 @@ passes "$loop" "$loop.searchEntry" certifiedElf_so
 # Types of arguments and results, arithmetic, then loads, stores and `Bool` operations.
 # The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
+join=LeanSVM.Verify.MeaningJoinTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$arith.entry" "$mem.entry"; do
   passes "${d%.*}" "$d" certifiedElf_so
   if grep -q "read-back not available" "$work/$d.log"; then
     echo "FAIL: $d was not read back"
