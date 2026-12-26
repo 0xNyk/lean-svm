@@ -297,6 +297,11 @@ theorem flag_known_false {α : Type} (F : (p : Prop) → [Decidable p] → α) (
   subst h
   congr
 
+theorem default64 : (default : UInt64) = 0 := rfl
+theorem default32 : (default : UInt32) = 0 := rfl
+theorem default16 : (default : UInt16) = 0 := rfl
+theorem default8 : (default : UInt8) = 0 := rfl
+
 theorem ite_known_true {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c = True) : (if c then x else y) = x :=
   ite_eq_left (of_eq_true h)
 
@@ -1270,7 +1275,7 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
     let e ← mkAppOptM ``ite #[α, c, inst, a, b]
     let proofs ← sides.mapM fun (i, side, h) => goals[i]!.withContext do
       let some (_, below) := (if side then as else bs).find? (·.1 == i) | throwError "a jump without a value"
-      let here ← mkAppOptM (if side then ``if_pos else ``if_neg) #[c, inst, h, α, a, b]
+      let here ← mkAppOptM (if side then ``ite_eq_left else ``ite_eq_right) #[c, inst, h, α, a, b]
       return (i, ← mkEqTrans here below)
     return (e, proofs)
 
@@ -1610,6 +1615,7 @@ elab_rules : tactic
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
       UInt64.or_zero, UInt64.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
+      default64, default32, default16, default8,
       ABI.nonDupMarker, mulPower, powerMul, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
     let mut thms := ctx.simpTheorems
@@ -1634,7 +1640,7 @@ elab_rules : tactic
           let (l, r) ← Same.sides g
           Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
-      -- are joined, it is gone. In a long function that can be too deep for Lean, or too much, and then it goes without.
+      -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do
         let (l, r) ← Same.sides g
         let env ← read
