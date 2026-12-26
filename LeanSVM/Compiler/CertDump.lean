@@ -923,6 +923,7 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.CertChunk\n" ++
   "import LeanSVM.Compiler.MachineReplayFast\n" ++
   "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
+  "import LeanSVM.SBPF.UniqueLabels\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
