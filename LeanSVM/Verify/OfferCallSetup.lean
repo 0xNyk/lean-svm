@@ -705,7 +705,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         passed := fun p lt => ?_
         keys := fun p lt nd => ((passedAt p lt).2.1 nd).key
         mark := fun p lt => (passedAt p lt).1
-        next := fun p lt => (passedAt p lt).2.2
+        next := fun p lt nd => nextPassed_slot b frame _ (PassedWalk.passed_full (pid := pid) bounds lt nd)
         pidWord := framed_.pid
         answers := framed_.answers
         count := framed_.count.trans countIs

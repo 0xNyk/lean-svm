@@ -449,7 +449,8 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       split at old
       · next yes => rw [ite_eq_left yes]
       · cases old
-    · have old := was.next p lt
+    · intro once
+      refine nextPassed_move (was.next p lt once) fun old => ?_
       change AccountView.nextCursor (b.slotPtr (n + p)) s = .ok (b.slotPtr (n + p + 1)) s at old
       change AccountView.nextCursor (b.slotPtr (n + p)) (kept run g after) =
         .ok (b.slotPtr (n + p + 1)) (kept run g after)

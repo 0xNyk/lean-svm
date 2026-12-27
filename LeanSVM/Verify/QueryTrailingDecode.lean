@@ -148,6 +148,40 @@ theorem nextCursor_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmStat
     rw [frame.readU64_outside hdr (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
   · rfl
 
+/-- The same for the walk that checks the address first. It needs the record to be a full one: a full record has the
+    room that the check asks for. -/
+theorem nextPassed_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+    (frame : MemStackOr b.sPre t (fun _ => False)) {n : Nat} (lt : n < ms.length) (full : b.nonDup ⟨n, lt⟩ = true) :
+    AccountView.nextPassed (b.slotPtr n) t = .ok (b.slotPtr (n + 1)) t := by
+  have info := b.slot_info full
+  have high : (b.slotPtr n).toNat + (88 : UInt64).toNat < 2 ^ 64 :=
+    Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)) info.2.1
+  rw [AccountView.nextPassed_bind]
+  exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok info.1 high t, nextCursor_slot b frame lt⟩
+
+/-- A check that passes in one state passes in every state: it reads none. -/
+private theorem inputAddr_state {p room : UInt64} {s s' : SvmState} (h : inputAddr p room s = .ok p s) :
+    inputAddr p room s' = .ok p s' := by
+  unfold inputAddr SolanaM.require at h ⊢
+  by_cases h1 : p >= ACC_MEM_LO
+  · by_cases h2 : p <= 0xFFFFFFFFFFFFFFFF - room
+    · rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)]
+      rfl
+    · rw [ite_eq_left (decide_eq_true h1), ite_eq_right (by simpa using h2)] at h
+      cases h
+  · rw [ite_eq_right (by simpa using h1)] at h
+    cases h
+
+/-- A step of the checked walk holds in another state where the unchecked step holds: the check reads no state. -/
+theorem nextPassed_move {p q : Ptr} {s s' : SvmState} (was : AccountView.nextPassed p s = .ok q s)
+    (move : AccountView.nextCursor p s = .ok q s → AccountView.nextCursor p s' = .ok q s') :
+    AccountView.nextPassed p s' = .ok q s' := by
+  rw [AccountView.nextPassed_bind] at was ⊢
+  obtain ⟨a, t, checked, step⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp was
+  obtain ⟨same, state⟩ := inputAddr_inv checked
+  rw [same, state] at checked step
+  exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s', inputAddr_state checked, move step⟩
+
 private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
     (frame : MemStackOr b.sPre t (fun _ => False)) (len : l ≤ ix.size) :
     ∀ (k n : Nat), ms.length - n = k → n ≤ ms.length →

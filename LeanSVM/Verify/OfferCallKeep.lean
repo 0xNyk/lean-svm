@@ -161,8 +161,9 @@ theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) 
     refine (mark_iff ..).mpr ?_
     rw [marker q lt]
     exact (mark_iff ..).mp (F.mark q lt err)
-  · intro q lt
-    have before := (nextCursor_ok_iff ..).mp (F.next q lt)
+  · intro q lt once
+    refine nextPassed_move (F.next q lt once) fun was => ?_
+    have before := (nextCursor_ok_iff ..).mp was
     refine (nextCursor_ok_iff ..).mpr ⟨rfl, before.2.trans ?_⟩
     rw [marker q lt]
     have is := (mark_iff ..).mp (F.mark q lt 0)
