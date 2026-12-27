@@ -370,7 +370,7 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
     · exact (SvmStep.ok.inj ran).2.symm
     · cases ran
   subst t
-  have holds := holds_of_standing standing cell [spl.tokProg, spl.src, spl.mint, spl.dst, spl.auth.acct]
+  have holds := standing.holds cell
   have room : AllocBound.frameTop callDepthCpi + 448 ≤ s.stackSp.toNat := by
     rw [standing.stack]
     exact stack
@@ -400,13 +400,13 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
     refine quiet_bind ((storeU64_quiet _ _ _).bind fun _ => (storeU64_quiet _ _ _).bind fun _ =>
       (storeU64_quiet _ _ _).bind fun _ => storeU64_quiet _ _ _) fun _ v stored _ => ?_
     obtain ⟨stays, r0, r8, r16, r24⟩ := pointers (by omega) stored
-    have held : Holds ([spl.tokProg, spl.src, spl.mint, spl.dst, spl.auth.acct].map p.slot) v :=
+    have held : Holds ((List.finRange _).map p.slot) v :=
       holds.of_same stays.input stays.slots (by
         rw [stays.stack]
         change a4.toNat ≤ _
         omega)
     have vSp : v.stackSp = a4 := stays.stack
-    refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp [auth, SplAuthKind.acct])
+    refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp)
       r0 r8 r16 r24 (by rw [vSp, ← hF]; omega) (by simpa using SeedsKept.none v.stackSp v.mem 0)
   | pda who tag seedAcct bump =>
     dsimp only
@@ -427,13 +427,13 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
       have : (a4 + off + UInt64.ofNat k).toNat = a4.toNat + off.toNat + k := by
         rw [u64_add_ofNat_toNat_noWrap (by have := stackCell.toNat_lt; omega), here]
       omega
-    have held : Holds ([spl.tokProg, spl.src, spl.mint, spl.dst, spl.auth.acct].map p.slot) w :=
+    have held : Holds ((List.finRange _).map p.slot) w :=
       holds.of_same (fun x h => (low.input x h).trans (stays.input x h)) (low.slots.trans stays.slots) (by
         rw [low.stack, stays.stack]
         change a4.toNat ≤ _
         omega)
     have wSp : w.stackSp = a4 := low.stack.trans stays.stack
-    have keyAt := standing.slots seedAcct
+    have keyAt := standing.account seedAcct
     have keyNat : (AccountView.keyPtr (p.slot seedAcct)).toNat = (p.slot seedAcct).toNat + 8 := by
       obtain ⟨_, _, high, _⟩ := keyAt.recorded
       exact u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
@@ -451,7 +451,7 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
       obtain ⟨_, _, high, _⟩ := keyAt.recorded
       have := keyAt.low
       exact seeds_kept (by omega) (by omega) (by omega) (by omega) seeded
-    refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp [auth, SplAuthKind.acct])
+    refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp)
       ((kept 0 (by decide)).trans r0) ((kept 8 (by decide)).trans r8) ((kept 16 (by decide)).trans r16)
       ((kept 24 (by decide)).trans r24) (by rw [wSp, ← hF]; omega) group
 

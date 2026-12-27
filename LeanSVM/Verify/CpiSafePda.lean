@@ -29,17 +29,13 @@ open LeanSVM.Verify.HandlerContract LeanSVM.Verify.MathSpecs
 
 /-! ## Steps under the guard -/
 
-/-- The run from `s` is the same under the guard. -/
-def Same [GuardCode] (C : Clear) {α : Type} (act : SolanaM α) (s : SvmState) : Prop :=
-  act { s with cpiHandler := guardHandler C s.cpiHandler } = withCpi (guardHandler C s.cpiHandler) (act s)
-
 variable [GuardCode] {C : Clear}
 
 theorem same_blind {α : Type} {act : SolanaM α} (blind : Blind act) (s : SvmState) : Same C act s := blind _ s
 
 theorem same_bind {α β : Type} {act : SolanaM α} {next : α → SolanaM β} {s : SvmState} (first : Same C act s)
     (rest : ∀ a t, act s = .ok a t → t.cpiHandler = s.cpiHandler ∧ Same C (next a) t) : Same C (act >>= next) s := by
-  change SolanaM.bind act next _ = withCpi _ (SolanaM.bind act next s)
+  change SolanaM.bind act next _ = setHandler _ (SolanaM.bind act next s)
   unfold SolanaM.bind
   rw [first]
   cases run : act s with
@@ -251,7 +247,7 @@ private theorem item_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s 
 
 /-! ## The check of the address -/
 
-theorem readBytes_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
+private theorem readBytes_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
     (s : SvmState) (p : UInt64) (n : Nat) :
     ({ s with cpiHandler := g, callerSlots := c } : SvmState).readBytes p n = s.readBytes p n := by
   induction n generalizing p with
@@ -261,7 +257,7 @@ theorem readBytes_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List C
     rw [ih]
     rfl
 
-theorem writeByte_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
+private theorem writeByte_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
     (s : SvmState) (p : UInt64) (v : UInt8) : ({ s with cpiHandler := g, callerSlots := c } : SvmState).writeU8 p v =
       { s.writeU8 p v with cpiHandler := g, callerSlots := c } := rfl
 
@@ -471,7 +467,7 @@ theorem signed_same {n : Nat} (check : PdaGate (Fin n)) (safe : GateSafe check) 
     have failed := check.oob_rejects dec inBounds
     have failedG := check.oob_rejects decG inBounds
     unfold Same
-    change SolanaM.bind (check.run _) _ _ = withCpi _ (SolanaM.bind (check.run _) _ s)
+    change SolanaM.bind (check.run _) _ _ = setHandler _ (SolanaM.bind (check.run _) _ s)
     unfold SolanaM.bind
     rw [failed, failedG]
     rfl
@@ -513,9 +509,6 @@ theorem entryPda_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α �
     (dupErr : UInt64) (owned : check.seeds.prog = .program) :
     RunsSameGuarded C (Handler.entryPda check h dupErr owned) := by
   intro x s contract _ _
-  have finish : ∀ (g : LeanSVM.Compiler.StackHostFree.Handler) (step : SvmStep Unit),
-      setHandler g step = withCpi g step := fun _ step => by cases step <;> rfl
-  rw [finish]
   change Same (C x) (Handler.entryPda check h dupErr owned ACC_MEM_LO) s
   unfold Handler.entryPda
   refine signed_same check gate owned (fun signer now p => (h signer now).run (Pure.pure now) p) small dupErr contract
@@ -547,7 +540,7 @@ theorem bound_entryPda_runsSame (C : Input → Clear)
 theorem guardedAfter_then {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)} {step next : SolanaM Unit}
     (first : GuardedAfter C top p step) (blind : Blind next) : GuardedAfter C top p (step >>= fun _ => next) :=
   fun s standing => by
-    change SolanaM.bind step _ _ = withCpi _ (SolanaM.bind step _ s)
+    change SolanaM.bind step _ _ = setHandler _ (SolanaM.bind step _ s)
     unfold SolanaM.bind
     rw [first s standing]
     cases step s with

@@ -21,12 +21,16 @@ open LeanSVM.Verify.CpiSafeSeeds
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.LowerSyscallFraming
 open LeanSVM.Compiler.CompileProofs
 
-/-- What a sequence of calls on the accounts `accs` needs of a state. -/
-structure Holds (accs : List AccountView) (s : SvmState) : Prop where
-  stack : s.stackSp.toNat ≤ stackCell.toNat
+/-- What calls on the accounts `accs` know of them. `slots`: the runtime's record of the accounts. `input`: each is
+still as that record says. `apart`: what a call may write of one does not reach the length of another. -/
+structure Accounts (accs : List AccountView) (s : SvmState) : Prop where
   slots : ∀ cs ∈ s.callerSlots, Slot cs
   input : ∀ a ∈ accs, InputAccount s a
   apart : ∀ a ∈ accs, ∀ b ∈ accs, a = b ∨ Apart s a b
+
+/-- What a sequence of calls on the accounts `accs` needs of a state. -/
+structure Holds (accs : List AccountView) (s : SvmState) : Prop extends Accounts accs s where
+  stack : s.stackSp.toNat ≤ stackCell.toNat
 
 /-- A state with the same account input and record holds the same, with a lower or equal stack. -/
 theorem Holds.of_same {accs : List AccountView} {s t : SvmState} (holds : Holds accs s)
@@ -45,7 +49,8 @@ theorem Holds.of_same {accs : List AccountView} {s t : SvmState} (holds : Holds 
       omega
     rw [same]
     exact length
-  refine ⟨stack, fun cs h => holds.slots cs (slots ▸ h), fun a h => recorded a (holds.input a h), fun a ha b hb => ?_⟩
+  refine ⟨⟨fun cs h => holds.slots cs (slots ▸ h), fun a h => recorded a (holds.input a h), fun a ha b hb => ?_⟩,
+    stack⟩
   exact (holds.apart a ha b hb).imp id fun apart cs h => apart cs (slots ▸ h)
 
 /-! ## What a call leaves -/
@@ -360,7 +365,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
     · rw [same]
       exact length
     · exact bounded
-  refine ⟨stack ▸ holds.stack, fun cs h => holds.slots cs (slots ▸ h), recorded, fun a ha b hb => ?_⟩
+  refine ⟨⟨fun cs h => holds.slots cs (slots ▸ h), recorded, fun a ha b hb => ?_⟩, stack ▸ holds.stack⟩
   exact (holds.apart a ha b hb).imp id fun apart cs h => apart cs (slots ▸ h)
 
 /-- A call writes nothing of the stack above the tables that name its accounts. -/
@@ -468,10 +473,6 @@ private theorem call_keeps {accs : List AccountView} {a b c d e rc : UInt64} {s 
 
 /-! ## One call -/
 
-theorem setHandler_eq {α : Type} (g : LeanSVM.Compiler.StackHostFree.Handler) (step : SvmStep α) :
-    setHandler g step = withCpi g step := by
-  cases step <;> rfl
-
 private theorem tables_blind (order : CpiMarshalOrder) (L : CpiBufLayout) (program : AccountView) (ix : ByteSlice) :
     Blind (marshalLayout order L program ix) := by
   unfold marshalLayout
@@ -509,19 +510,19 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m in
     (rest : ∀ rc w, Holds accs w → w.stackSp = lo → w.cpiHandler = t.cpiHandler →
       (∀ x : Ptr, hi.toNat ≤ x.toNat → x.toNat < ACC_MEM_LO.toNat → w.mem x = t.mem x) →
       next rc { w with cpiHandler := guardHandler C w.cpiHandler } =
-        withCpi (guardHandler C w.cpiHandler) (next rc w)) :
+        setHandler (guardHandler C w.cpiHandler) (next rc w)) :
     (marshalLayout order L program ix >>= fun _ =>
         sysInvokeSignedC L.ixPtr L.infosPtr (UInt64.ofNat L.views.length) L.groups L.count >>= next)
         { t with cpiHandler := guardHandler C t.cpiHandler } =
-      withCpi (guardHandler C t.cpiHandler) ((marshalLayout order L program ix >>= fun _ =>
+      setHandler (guardHandler C t.cpiHandler) ((marshalLayout order L program ix >>= fun _ =>
         sysInvokeSignedC L.ixPtr L.infosPtr (UInt64.ofNat L.views.length) L.groups L.count >>= next) t) := by
-  change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ t)
+  change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ t)
   unfold SolanaM.bind
   rw [tables_blind order L program ix _ t]
   cases wrote : marshalLayout order L program ix t with
   | err c u => rfl
   | ok _ u =>
-    dsimp only [withCpi]
+    dsimp only [setHandler]
     have cellTop : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
     have cellAcc : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
     have low : ∀ a : Ptr, cpiPriv a → a.toNat < ACC_MEM_LO.toNat := cpiPriv_below_acc
@@ -561,14 +562,14 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m in
       (guardHandler C t.cpiHandler) u (by
         rw [kept]
         exact ite_eq_left (covers _ _ seen))
-    change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ u)
+    change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ u)
     unfold SolanaM.bind
     rw [same]
     cases run : sysInvokeSignedC L.ixPtr L.infosPtr (UInt64.ofNat L.views.length) L.groups L.count u with
     | err c w => rfl
     | ok rc w =>
       change next rc { w with cpiHandler := guardHandler C t.cpiHandler } =
-        withCpi (guardHandler C t.cpiHandler) (next rc w)
+        setHandler (guardHandler C t.cpiHandler) (next rc w)
       have above : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → u.mem a = t.mem a := fun a h =>
         frame.outside a (.inr (by omega))
       have heldAt : Holds accs u := holds.of_same above frame.origDataLens (by rw [frame.sp, ← sp]; exact holds.stack)

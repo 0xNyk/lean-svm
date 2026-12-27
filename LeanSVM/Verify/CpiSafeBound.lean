@@ -24,6 +24,10 @@ open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.MathSpecs
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Verify.DslCpiEffect LeanSVM.Verify.CpiSafeSeeds
 
+/-- The run from `s` is the same under the guard. -/
+def Same [GuardCode] (C : Clear) {α : Type} (act : SolanaM α) (s : SvmState) : Prop :=
+  act { s with cpiHandler := guardHandler C s.cpiHandler } = setHandler (guardHandler C s.cpiHandler) (act s)
+
 /-- An account of the input as a call reads it, by the runtime's record of it: the input has room for it and for
 what it may grow by, and its length now is at most that. -/
 structure InputAccount (s : SvmState) (a : AccountView) : Prop where
@@ -202,10 +206,10 @@ variable [GuardCode] {ι α β : Type} {C : Clear}
 /-- A quiet step before a guarded call. -/
 private theorem step {γ δ : Type} {act : SolanaM γ} {next : γ → SolanaM δ} (quiet : Quiet act) (s : SvmState)
     (rest : ∀ a t, act s = .ok a t → next a { t with cpiHandler := guardHandler C t.cpiHandler } =
-      withCpi (guardHandler C t.cpiHandler) (next a t)) :
+      setHandler (guardHandler C t.cpiHandler) (next a t)) :
     (act >>= next) { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) ((act >>= next) s) := by
-  change SolanaM.bind act next _ = withCpi _ (SolanaM.bind act next s)
+      setHandler (guardHandler C s.cpiHandler) ((act >>= next) s) := by
+  change SolanaM.bind act next _ = setHandler _ (SolanaM.bind act next s)
   unfold SolanaM.bind
   have run : act { s with cpiHandler := guardHandler C s.cpiHandler } =
       patch (guardHandler C s.cpiHandler) s.callerSlots (act s) := quiet _ _ s
@@ -224,7 +228,7 @@ private theorem step {γ δ : Type} {act : SolanaM γ} {next : γ → SolanaM δ
     have after := rest a t result
     rw [kept.1] at after
     change next a { t with cpiHandler := guardHandler C s.cpiHandler, callerSlots := s.callerSlots } =
-      withCpi (guardHandler C s.cpiHandler) (next a t)
+      setHandler (guardHandler C s.cpiHandler) (next a t)
     rw [← kept.2]
     exact after
 
@@ -301,7 +305,7 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
     (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat)
     (seeds : SeedsKept w.stackSp w.mem groups count) :
     Handler.callBody spec p v slot new buf groups count { w with cpiHandler := guardHandler C w.cpiHandler } =
-      withCpi (guardHandler C w.cpiHandler) (Handler.callBody spec p v slot new buf groups count w) := by
+      setHandler (guardHandler C w.cpiHandler) (Handler.callBody spec p v slot new buf groups count w) := by
   have shape : Handler.callBody spec p v slot new buf groups count =
       invokeSigned spec.reserve (p.slot spec.progSlot) ⟨buf, (spec.data v slot new).len⟩
         (toMetaEntries p (spec.entries v slot new).list) (toAccountViews p (spec.entries v slot new).list)
@@ -410,7 +414,7 @@ theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
         stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
           (CallSigner.withOpt signer p fun groups count => Handler.callBody spec p v slot new buf groups count))
         { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler)
+      setHandler (guardHandler C s.cpiHandler)
         ((requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
           stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
             (CallSigner.withOpt signer p fun groups count => Handler.callBody spec p v slot new buf groups count)) s) := by
@@ -500,7 +504,7 @@ theorem toAfter_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
     (shown : SignerShown p (CallSigner.ofSeeds (spec.signer v slot new))) :
     spec.toAfter v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) (spec.toAfter v slot new p s) := by
+      setHandler (guardHandler C s.cpiHandler) (spec.toAfter v slot new p s) := by
   rw [Handler.toAfter_body_seeds spec p v slot new (by
     intro max h; rw [sized.declared] at h; cases h)]
   exact guarded covers sized ready _ shown
@@ -511,7 +515,7 @@ theorem toAfterSigned_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m in
     (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
     (shown : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO) :
     spec.toAfterSigned signer v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) (spec.toAfterSigned signer v slot new p s) := by
+      setHandler (guardHandler C s.cpiHandler) (spec.toAfterSigned signer v slot new p s) := by
   rw [Handler.toAfterSigned_body spec signer p v slot new (by
     intro max h; rw [sized.declared] at h; cases h)]
   exact guarded covers sized ready _ shown

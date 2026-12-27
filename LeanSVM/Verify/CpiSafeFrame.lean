@@ -234,20 +234,6 @@ theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : 
   refine ⟨by rw [sp]; omega, by rw [sp]; omega, fun x high low => ?_⟩
   exact (untouched x high low).trans (keeps buf nat _ _ _ stored x high)
 
-/-- The accounts named by a handler are among the accounts that stand. -/
-theorem holds_of_standing {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)} {u : SvmState} (standing : Standing top p u)
-    (cell : top.toNat ≤ stackCell.toNat) (named : List (Fin n)) : Holds (named.map p.slot) u := by
-  have from_ : ∀ a ∈ named.map p.slot, ∃ i, a = p.slot i := by
-    intro a inside
-    obtain ⟨i, -, rfl⟩ := List.mem_map.1 inside
-    exact ⟨i, rfl⟩
-  refine ⟨by rw [standing.stack]; exact cell, standing.recorded, fun a inside => ?_, fun a ha b hb => ?_⟩
-  · obtain ⟨i, rfl⟩ := from_ a inside
-    exact standing.slots i
-  · obtain ⟨i, rfl⟩ := from_ a ha
-    obtain ⟨j, rfl⟩ := from_ b hb
-    exact standing.apart i j
-
 end LeanSVM.Verify.CpiSafeFrame
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeFrame."

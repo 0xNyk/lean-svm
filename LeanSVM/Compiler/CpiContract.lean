@@ -190,19 +190,10 @@ theorem _root_.LeanSVM.Compiler.CpiSafe.Seen.mono {priv part : Ptr → Prop} (su
     seeds := seen.seeds.mono sub }
 
 /-- What the program built lies outside `priv`, and the accounts lie in the input. One memory. -/
-structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory) : Prop where
+structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory) : Prop
+    extends LeanSVM.Compiler.CpiSafe.Seen priv m (invocation m env a) where
   header : SpanVis priv a.1 40
   infoArray : SpanVis priv a.2.1 (56 * a.2.2.1.toNat)
-  program : SpanVis priv (invocation m env a).progKeyPtr 32
-  data : SpanVis priv (invocation m env a).dataPtr (invocation m env a).dataLen.toNat
-  metas : SpanVis priv (invocation m env a).metasPtr ((invocation m env a).metasLen.toNat * 16)
-  metaKeys : ∀ k ∈ decodeCpiMetas m (invocation m env a).metasPtr (invocation m env a).metasLen.toNat,
-    SpanVis priv k.pubkeyPtr 32
-  infos : ∀ i ∈ (invocation m env a).infos, Account i
-  /-- Every account passed is one the runtime recorded. -/
-  recorded : ∀ i ∈ (invocation m env a).infos, ∃ cs, cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs
-  slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs
-  seeds : SeedsSeen priv m (invocation m env a).seedsPtr (invocation m env a).seedsLen
 
 variable {priv : Ptr → Prop}
 

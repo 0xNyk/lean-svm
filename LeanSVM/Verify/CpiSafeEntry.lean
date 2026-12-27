@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.CpiSafe
 import LeanSVM.Verify.CpiSafeBound
+import LeanSVM.Verify.CpiSafeRaw
 import LeanSVM.Verify.CpiSafeParse
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.TransactionHandler
@@ -21,24 +22,30 @@ open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract Lea
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeBound
-open LeanSVM.Verify.CpiSafeSeeds LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.CpiSafeRaw LeanSVM.Verify.CpiSafeSeeds LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query
+open LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.Handler (getClockNow ClockNow)
 
-/-- What an entry leaves true up to its call. `stack`: only the clock was taken. `recorded`: the runtime's record of
-the accounts. `slots`: each parsed account is still as that record says. `apart`: what a call may write of one does
-not reach the length of another. -/
-structure Standing (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop where
+/-- What an entry leaves true up to its call, of all the parsed accounts. `stack`: only the clock was taken. -/
+structure Standing (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop
+    extends Accounts ((List.finRange n).map p.slot) s where
   stack : s.stackSp = top
-  recorded : ∀ cs ∈ s.callerSlots, Slot cs
-  slots : ∀ i, InputAccount s (p.slot i)
-  apart : ∀ i j, p.slot i = p.slot j ∨ Apart s (p.slot i) (p.slot j)
+
+@[simp] theorem mem_slots {n : Nat} (p : Query.Cursor (Fin n)) (i : Fin n) : p.slot i ∈ (List.finRange n).map p.slot :=
+  List.mem_map_of_mem (List.mem_finRange i)
+
+theorem Standing.account {top : Ptr} {n : Nat} {p : Query.Cursor (Fin n)} {s : SvmState} (standing : Standing top p s)
+    (i : Fin n) : InputAccount s (p.slot i) := standing.input _ (mem_slots p i)
+
+theorem Standing.holds {top : Ptr} {n : Nat} {p : Query.Cursor (Fin n)} {s : SvmState} (standing : Standing top p s)
+    (cell : top.toNat ≤ stackCell.toNat) : Holds ((List.finRange n).map p.slot) s :=
+  ⟨standing.toAccounts, by rw [standing.stack]; exact cell⟩
 
 /-- A step after the writes that runs the same under the guard, wherever the entry can reach it. -/
 def GuardedAfter [GuardCode] (C : Clear) (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (step : SolanaM Unit) :
     Prop :=
-  ∀ s : SvmState, Standing top p s →
-    step { s with cpiHandler := guardHandler C s.cpiHandler } = withCpi (guardHandler C s.cpiHandler) (step s)
+  ∀ s : SvmState, Standing top p s → Same C step s
 
 /-- A step that does nothing, as the branch of an `after` that makes no call. -/
 theorem guardedAfter_pure [GuardCode] {C : Clear} {top : Ptr} {n : Nat} {p : Query.Cursor (Fin n)} :
@@ -261,7 +268,7 @@ private theorem parsed_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {
     omega
 
 /-- A word of an account's header is outside every account's data. -/
-theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
+private theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
     (hj : j < specs.length) (wide : 88 ≤ (specs[i]'hi).stride.toNat) {len off : Nat}
     (inside : 88 + len ≤ (specs[j]'hj).stride.toNat) (fits : off + 8 ≤ len) :
     ACC_MEM_LO.toNat + 8 + accOffsetNat specs i + 88 ≤ ACC_MEM_LO.toNat + 8 + accOffsetNat specs j + 88 + off ∨
@@ -308,7 +315,7 @@ private theorem writeU64_handler (s : SvmState) (g : LeanSVM.Compiler.StackHostF
     ({ s with cpiHandler := g } : SvmState).writeU64 p v = { s.writeU64 p v with cpiHandler := g } := by
   simp only [SvmState.writeU64, SvmState.writeU32, SvmState.writeU16, writeU8_handler]
 
-theorem words_handler (base : Ptr) (g : LeanSVM.Compiler.StackHostFree.Handler) :
+private theorem words_handler (base : Ptr) (g : LeanSVM.Compiler.StackHostFree.Handler) :
     ∀ (fs : Contract.Words) (s : SvmState),
       Contract.writeWords base { s with cpiHandler := g } fs =
         { Contract.writeWords base s fs with cpiHandler := g } := by
@@ -457,10 +464,10 @@ theorem now_run {s : SvmState} {sp : Ptr} (top : s.stackSp = sp) (zero : ((sp - 
 private theorem then_blind [GuardCode] {C : Clear} {α β : Type} {act : SolanaM α} {next : α → SolanaM β}
     {s : SvmState}
     (first : act { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) (act s)) (rest : ∀ a, Blind (next a)) :
+      setHandler (guardHandler C s.cpiHandler) (act s)) (rest : ∀ a, Blind (next a)) :
     (act >>= next) { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) ((act >>= next) s) := by
-  change SolanaM.bind act next _ = withCpi _ (SolanaM.bind act next s)
+      setHandler (guardHandler C s.cpiHandler) ((act >>= next) s) := by
+  change SolanaM.bind act next _ = setHandler _ (SolanaM.bind act next s)
   unfold SolanaM.bind
   rw [first]
   cases act s with
@@ -480,12 +487,12 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
     (now : UInt64) (after : ∀ a new, GuardedAfter C top (parsedCursor specs ixLen n)
       (h.after a now new (parsedCursor specs ixLen n))) :
     h.run (pure now) (parsedCursor specs ixLen n) { w with cpiHandler := g } =
-      withCpi g (h.run (pure now) (parsedCursor specs ixLen n) w) := by
+      setHandler g (h.run (pure now) (parsedCursor specs ixLen n) w) := by
   generalize cursor : parsedCursor specs ixLen n = p at after ⊢
   unfold Handler.run
   by_cases long : p.ix.len >= len
   case neg =>
-    change (SolanaM.require _ _ >>= _) _ = withCpi g ((SolanaM.require _ _ >>= _) w)
+    change (SolanaM.require _ _ >>= _) _ = setHandler g ((SolanaM.require _ _ >>= _) w)
     simp only [Bind.bind, SolanaM.bind, SolanaM.require, long, decide_false, Bool.false_eq_true, ↓reduceIte]
     rfl
   have longNat : len.toNat ≤ ixLen.toNat := by
@@ -513,7 +520,7 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
   cases found : h.toUpdateN.read.eval (parsedInputs w specs ixLen n) with
   | error c =>
     rw [found] at readRun readRunG
-    change SolanaM.bind _ _ _ = withCpi g (SolanaM.bind _ _ w)
+    change SolanaM.bind _ _ _ = setHandler g (SolanaM.bind _ _ w)
     unfold SolanaM.bind
     rw [readRun, readRunG]
     rfl
@@ -525,7 +532,7 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
       pure_bind]
     cases computed : (h.compute a now).eval with
     | error c =>
-      change SolanaM.bind _ _ _ = withCpi g (SolanaM.bind _ _ w)
+      change SolanaM.bind _ _ _ = setHandler g (SolanaM.bind _ _ w)
       unfold SolanaM.bind
       rw [(h.compute a now).valid, (h.compute a now).valid, computed]
       rfl
@@ -546,70 +553,79 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
         have only := wordsN_only_mem k ps fs w
         have stackKept : (writeWordsN k ps fs w).stackSp = w.stackSp := by rw [only]
         have slotsKept : (writeWordsN k ps fs w).callerSlots = w.callerSlots := by rw [only]
-        refine ⟨stackKept.trans stack, fun cs inside => ?_, fun i => ?_, fun i j => ?_⟩
-        · rw [slotsKept, slotsW] at inside
-          exact slot_of_valid validW cs inside
-        rotate_left
-        · have hi : i.val < specs.length := by omega
-          have hj : j.val < specs.length := by omega
-          have slotI : p.slot i = accPtr ACC_MEM_LO specs i.val := by
-            subst cursor
-            rfl
-          have slotJ : p.slot j = accPtr ACC_MEM_LO specs j.val := by
-            subst cursor
-            rfl
-          rw [slotI, slotJ]
-          exact parsed_apart validW hi hj (fresh i) (fresh j) (slotsKept.trans slotsW)
-        have here : i.val < specs.length := by omega
-        obtain ⟨account, length, wide⟩ := parsed_account validW here (fresh i) slotsW
-        have slotAt : p.slot i = accPtr ACC_MEM_LO specs i.val := by
-          subst cursor
-          rfl
-        rw [slotAt]
-        have same : (writeWordsN k ps fs w).readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) =
-            w.readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) := by
-          refine LeanSVM.Verify.MemBytes.readU64_congr fun b bSmall => wordsN_outside _ _ _ _ _ fun t f inside => ?_
-          have targetHere : (h.targets t).val < specs.length := by omega
-          obtain ⟨_, targetLength, targetWide⟩ := parsed_account validW targetHere (fresh _) slotsW
-          have fits : f.1.toNat + 8 ≤ (specs[(h.targets t).val]'targetHere).dataLen.toNat := by
-            have := (fit t).2.2 f inside
-            change f.1.toNat + 8 ≤ (bytes w _ _).size at this
-            rw [bytes_size] at this
-            change f.1.toNat + 8 ≤
-              (w.readU64 (accPtr ACC_MEM_LO specs (h.targets t).val + ABI.accDataLenOffset)).toNat at this
-            rwa [targetLength] at this
-          have noWrap := validW.noWrap
-          have total := accOffsetNat_add_stride_le_total targetHere
-          have totalHere := accOffsetNat_add_stride_le_total here
-          have targetAt := validW.accPtr_toNat (Nat.le_of_lt targetHere)
-          have selfAt := validW.accPtr_toNat (Nat.le_of_lt here)
-          have n88 : ABI.accDataOffset.toNat = 88 := rfl
-          have n80 : ABI.accDataLenOffset.toNat = 80 := rfl
-          have dataAt : (AccountView.dataPtr (p.slot (h.targets t)) + f.1).toNat =
-              ACC_MEM_LO.toNat + 8 + accOffsetNat specs (h.targets t).val + 88 + f.1.toNat := by
-            have slot : p.slot (h.targets t) = accPtr ACC_MEM_LO specs (h.targets t).val := by
+        have all : (∀ i, InputAccount (writeWordsN k ps fs w) (p.slot i)) ∧
+            ∀ i j, p.slot i = p.slot j ∨ Apart (writeWordsN k ps fs w) (p.slot i) (p.slot j) := by
+          refine ⟨fun i => ?_, fun i j => ?_⟩
+          rotate_left
+          · have hi : i.val < specs.length := by omega
+            have hj : j.val < specs.length := by omega
+            have slotI : p.slot i = accPtr ACC_MEM_LO specs i.val := by
               subst cursor
               rfl
-            rw [slot]
-            unfold AccountView.dataPtr
-            rw [UInt64.toNat_add, UInt64.toNat_add, targetAt, n88, Nat.mod_eq_of_lt (by omega),
-              Nat.mod_eq_of_lt (by omega)]
-          have byteAt : (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset + UInt64.ofNat b).toNat =
-              ACC_MEM_LO.toNat + 8 + accOffsetNat specs i.val + 80 + b := by
-            rw [u64_add_ofNat_toNat_noWrap (by rw [UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]; omega),
-              UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]
-          subst ptrs
-          have apart := header_apart here targetHere (by omega) (len := (specs[(h.targets t).val]'targetHere).dataLen.toNat)
-            (off := f.1.toNat) (by omega) fits
-          dsimp only
-          rw [dataAt, byteAt]
-          omega
-        obtain ⟨low, cs, found, high, current⟩ := account
-        exact ⟨low, cs, slotsKept ▸ found, high, by rw [same]; exact current⟩
+            have slotJ : p.slot j = accPtr ACC_MEM_LO specs j.val := by
+              subst cursor
+              rfl
+            rw [slotI, slotJ]
+            exact parsed_apart validW hi hj (fresh i) (fresh j) (slotsKept.trans slotsW)
+          have here : i.val < specs.length := by omega
+          obtain ⟨account, length, wide⟩ := parsed_account validW here (fresh i) slotsW
+          have slotAt : p.slot i = accPtr ACC_MEM_LO specs i.val := by
+            subst cursor
+            rfl
+          rw [slotAt]
+          have same : (writeWordsN k ps fs w).readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) =
+              w.readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) := by
+            refine LeanSVM.Verify.MemBytes.readU64_congr fun b bSmall => wordsN_outside _ _ _ _ _ fun t f inside => ?_
+            have targetHere : (h.targets t).val < specs.length := by omega
+            obtain ⟨_, targetLength, targetWide⟩ := parsed_account validW targetHere (fresh _) slotsW
+            have fits : f.1.toNat + 8 ≤ (specs[(h.targets t).val]'targetHere).dataLen.toNat := by
+              have := (fit t).2.2 f inside
+              change f.1.toNat + 8 ≤ (bytes w _ _).size at this
+              rw [bytes_size] at this
+              change f.1.toNat + 8 ≤
+                (w.readU64 (accPtr ACC_MEM_LO specs (h.targets t).val + ABI.accDataLenOffset)).toNat at this
+              rwa [targetLength] at this
+            have noWrap := validW.noWrap
+            have total := accOffsetNat_add_stride_le_total targetHere
+            have totalHere := accOffsetNat_add_stride_le_total here
+            have targetAt := validW.accPtr_toNat (Nat.le_of_lt targetHere)
+            have selfAt := validW.accPtr_toNat (Nat.le_of_lt here)
+            have n88 : ABI.accDataOffset.toNat = 88 := rfl
+            have n80 : ABI.accDataLenOffset.toNat = 80 := rfl
+            have dataAt : (AccountView.dataPtr (p.slot (h.targets t)) + f.1).toNat =
+                ACC_MEM_LO.toNat + 8 + accOffsetNat specs (h.targets t).val + 88 + f.1.toNat := by
+              have slot : p.slot (h.targets t) = accPtr ACC_MEM_LO specs (h.targets t).val := by
+                subst cursor
+                rfl
+              rw [slot]
+              unfold AccountView.dataPtr
+              rw [UInt64.toNat_add, UInt64.toNat_add, targetAt, n88, Nat.mod_eq_of_lt (by omega),
+                Nat.mod_eq_of_lt (by omega)]
+            have byteAt : (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset + UInt64.ofNat b).toNat =
+                ACC_MEM_LO.toNat + 8 + accOffsetNat specs i.val + 80 + b := by
+              rw [u64_add_ofNat_toNat_noWrap (by rw [UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]; omega),
+                UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]
+            subst ptrs
+            have apart := header_apart here targetHere (by omega) (len := (specs[(h.targets t).val]'targetHere).dataLen.toNat)
+              (off := f.1.toNat) (by omega) fits
+            dsimp only
+            rw [dataAt, byteAt]
+            omega
+          obtain ⟨low, cs, found, high, current⟩ := account
+          exact ⟨low, cs, slotsKept ▸ found, high, by rw [same]; exact current⟩
+        refine ⟨⟨fun cs inside => ?_, fun a inside => ?_, fun a ha b hb => ?_⟩, stackKept.trans stack⟩
+        · rw [slotsKept, slotsW] at inside
+          exact slot_of_valid validW cs inside
+        · obtain ⟨i, -, rfl⟩ := List.mem_map.1 inside
+          exact all.1 i
+        · obtain ⟨i, -, rfl⟩ := List.mem_map.1 ha
+          obtain ⟨j, -, rfl⟩ := List.mem_map.1 hb
+          exact all.2 i j
       subst guarded
       have keptHandler : (writeWordsN k ps fs w).cpiHandler = w.cpiHandler := by
         rw [wordsN_only_mem k ps fs w]
       have step := after a new _ standing
+      unfold Same at step
       rw [keptHandler] at step
       have whole := then_blind (C := C) (s := writeWordsN k ps fs w)
         (next := fun _ => (h.event a now new).emit) (act := h.after a now new p)
@@ -631,9 +647,6 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
   have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
     (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
   generalize guarded : guardHandler (C x) s.cpiHandler = g
-  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by
-    cases step <;> rfl
-  rw [finish]
   unfold Handler.entry
   rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
   · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
@@ -671,9 +684,6 @@ theorem entryTimed_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α
   have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
     (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
   generalize guarded : guardHandler (C x) s.cpiHandler = g
-  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by
-    cases step <;> rfl
-  rw [finish]
   unfold Handler.entryTimed
   rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
   · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
@@ -714,7 +724,7 @@ theorem declared_guarded {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPr
     GuardedAfter C top p (h.after a slot new p) := by
   intro s standing
   have ready : Ready p (spec.entries a slot new) spec.progSlot (need spec) s := by
-    refine ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
+    refine ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩ <;>
       rw [standing.stack] <;> omega
   rcases declared a slot new p with none | call | ⟨with_, same, call⟩
   · rw [none]
@@ -732,7 +742,7 @@ theorem toAfter_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen c
     (shown : SignerShown p (CallSigner.ofSeeds (spec.signer a slot new))) :
     GuardedAfter C top p (spec.toAfter a slot new p) := by
   intro s standing
-  refine toAfter_guarded covers sized ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩
+  refine toAfter_guarded covers sized ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩
     shown <;> rw [standing.stack] <;> omega
 
 theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
@@ -743,7 +753,7 @@ theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, 
     GuardedAfter C top p (spec.toAfterSigned signer a slot new p) := by
   intro s standing
   refine toAfterSigned_guarded covers sized
-    ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ shown <;>
+    ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩ shown <;>
     rw [standing.stack] <;> omega
 
 /-- A call written out as `invokeBoundExt` over accounts `q` that are among the handler's, as a hand-written `after`
@@ -765,9 +775,9 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
   have account : ∀ i, InputAccount s (q.slot i) := fun i => by
     obtain ⟨j, same⟩ := among i
     rw [same]
-    exact standing.slots j
+    exact standing.account j
   have ready : Ready q (spec.entries () 0 ()) spec.progSlot (need spec) s := by
-    refine ⟨?_, ?_, standing.recorded, account _, fun e _ => account _⟩ <;>
+    refine ⟨?_, ?_, standing.slots, account _, fun e _ => account _⟩ <;>
       rw [standing.stack]
     · omega
     · exact stack

@@ -621,9 +621,6 @@ theorem createAccountEntry_runsSame (C : Input → Clear)
     (noAfter : ∀ signer now v slot made p, (h signer now).after v slot made p = Pure.pure ()) (dupErr : UInt64) :
     RunsSameGuarded C (Handler.createAccountEntry new h dupErr) := by
   intro x s contract _ _
-  have finish : ∀ (g : LeanSVM.Compiler.StackHostFree.Handler) (step : SvmStep Unit),
-      setHandler g step = withCpi g step := fun _ step => by cases step <;> rfl
-  rw [finish]
   change Same (C x) (Handler.createAccountEntry new h dupErr ACC_MEM_LO) s
   unfold Handler.createAccountEntry
   refine signed_same new.address.gate (gateSafe_check new.address) new.owned
@@ -637,26 +634,15 @@ theorem createAccountEntry_runsSame (C : Input → Clear)
     (h signer now').after a now' made (parsedCursor specs ixLen n)) u
   rw [show (fun _ : Unit => (h signer now').after a now' made (parsedCursor specs ixLen n)) =
     fun _ => Pure.pure () from funext fun _ => noAfter _ _ _ _ _ _]
-  have accounts : ∀ named : List (Fin n),
-      Holds (named.map (parsedCursor specs ixLen n).slot) u := fun named => by
-    have from_ : ∀ a ∈ named.map (parsedCursor specs ixLen n).slot, ∃ i, a = (parsedCursor specs ixLen n).slot i := by
-      intro a inside
-      obtain ⟨i, -, rfl⟩ := List.mem_map.1 inside
-      exact ⟨i, rfl⟩
-    refine ⟨by rw [standing.stack]; decide, standing.recorded, fun a inside => ?_, fun a ha b hb => ?_⟩
-    · obtain ⟨i, rfl⟩ := from_ a inside
-      exact standing.slots i
-    · obtain ⟨i, rfl⟩ := from_ a ha
-      obtain ⟨j, rfl⟩ := from_ b hb
-      exact standing.apart i j
+  have accounts := standing.holds (by decide)
   cases new with
   | record create =>
     exact create_same (covers x) create signer a now' made _
-      (accounts [create.system, create.payer, create.address.account]) (by simp) (by simp)
+      accounts (by simp) (by simp)
       (by simp) seedsIn standing.stack
   | token create =>
     exact token_same (covers x) create signer _
-      (accounts [create.system, create.payer, create.address.account, create.tokenProgram, create.mint])
+      accounts
       (by simp) (by simp) (by simp) (by simp) (by simp) seedsIn standing.stack
 
 /-- **A creation runs the same under the guard**: `createEntry`, the case of a record. -/

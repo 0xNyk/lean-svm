@@ -400,16 +400,7 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
       metaKeys := fun k hk => shown.metaKeys k (RuntimeCpiPrivacy.eqDecodeCpiMetas near shown.metas ▸ hk)
       seeds := shown.seeds.transfer near }
   have whole : CpiContract.CallSeen (CellByte true) env a m₂ :=
-    { header := header
-      infoArray := array
-      program := seen.program
-      data := seen.data
-      metas := seen.metas
-      metaKeys := seen.metaKeys
-      infos := seen.infos
-      recorded := seen.recorded
-      slots := seen.slots
-      seeds := seen.seeds }
+    { seen with header := header, infoArray := array }
   have contract : HostMemoryContract (CellByte true) env a m₂ m₁ :=
     CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below
   have frame := invokeSigned_spillFrame_sub (CellByte true) (CellByte true) (CellByte true) (fun _ h => h)
