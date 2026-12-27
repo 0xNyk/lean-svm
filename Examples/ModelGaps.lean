@@ -420,6 +420,28 @@ callee. -/
 def trueInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 1 input
 def copiedInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 0 input
 
+/-! ### #267: the account info lies in the account's own data
+
+A called program could write it there, so Solana refuses the call (`cpi.rs:917-922`). The model runs it. The compiler
+refuses to produce `infoInData`, so `model_gaps.rs` runs a hand-written program (`scripts/emit_account_info.lean`). -/
+
+/-- Calls the callee on its account, with the account info on the stack or at the start of the account's data.
+`input + 96` is the data of the first account. Accounts: the program's account (at least 56 bytes), the callee. -/
+@[always_inline, inline] private def callWithInfoAt (inData : Bool) (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := if inData then input + 96 else buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+def infoOnStack (input : Ptr) : SolanaM Unit := callWithInfoAt false input
+def infoInData (input : Ptr) : SolanaM Unit := callWithInfoAt true input
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -672,5 +694,9 @@ private def refused : HarnessTx := { own with cpiHandler := fun mem _ => (7, mem
 #guard !own.succeeds markExecutable
 #guard own.succeeds trueInfoFirst
 #guard !own.succeeds copiedInfoFirst
+
+#guard (ownTx (List.replicate 64 0)).succeeds infoOnStack
+-- OPEN (#267): Solana refuses this one.
+#guard (ownTx (List.replicate 64 0)).succeeds infoInData
 
 end Examples.ModelGaps

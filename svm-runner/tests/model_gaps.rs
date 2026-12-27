@@ -482,3 +482,49 @@ fn a_length_in_the_info_is_the_callers_resize() {
         Err(InstructionError::ExternalAccountDataModified)
     );
 }
+
+/// `scripts/emit_account_info.lean`: the compiler does not produce this program.
+fn account_info_program(place: &str) -> Vec<u8> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let out = std::env::temp_dir().join(format!("account_info_{}_{place}.so", std::process::id()));
+    let status = Command::new("lake")
+        .args(["env", "lean", "--run", "scripts/emit_account_info.lean", place])
+        .arg(&out)
+        .current_dir(&root)
+        .status()
+        .expect("run lake");
+    assert!(status.success(), "{place} must be written");
+    let elf = std::fs::read(&out).unwrap();
+    let _ = std::fs::remove_file(out);
+    elf
+}
+
+/// lean-svm#267: an account info may not lie in the input region, where a called program could write it. The model
+/// runs the call (`infoInData` in `Examples.ModelGaps`).
+#[test]
+fn an_account_info_in_account_data_is_refused() {
+    let program = Address::new_from_array([9; 32]);
+    let callee = Address::new_from_array([8; 32]);
+    let account = Address::new_from_array([1; 32]);
+    let idle = compile_unchecked("idle");
+    let run = |place: &str| {
+        let (mut svm, payer) = svm();
+        svm.add_program(program, &account_info_program(place)).unwrap();
+        svm.add_program(callee, &idle).unwrap();
+        put(&mut svm, account, program, 1_000_000_000, vec![0; 64]);
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![
+                AccountMeta::new(account, false),
+                AccountMeta::new_readonly(callee, false),
+            ],
+        };
+        send(&mut svm, &payer, ix).map(|_| ())
+    };
+    assert_eq!(run("stack"), Ok(()));
+    assert_eq!(
+        run("data"),
+        Err(TransactionError::InstructionError(0, InstructionError::ProgramFailedToComplete))
+    );
+}
