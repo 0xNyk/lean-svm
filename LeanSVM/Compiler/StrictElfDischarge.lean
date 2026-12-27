@@ -534,7 +534,7 @@ theorem cpiHostWitness_hostSafe :
       exact hTable
     rw [hTableEnv] at hcs
     exact callerSlots_of_valid hv cs hcs
-  exact .inr <| zeroIxCpiContract hAgPriv
+  exact .inr <| .inr <| zeroIxCpiContract hAgPriv
     ((RuntimeHostHandlers.reach_host_handlers hr.toReach).2.2 hContract.cpiBaselineNone)
     hResp hLowVis hIxVis hZeros fun cs hcs => by
       obtain ⟨hK0, hK1, hO0, hO1, hL0, hL1, hD0, hD1⟩ := hSlotsBd cs hcs

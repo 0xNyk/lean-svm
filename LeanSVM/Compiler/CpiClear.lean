@@ -882,6 +882,8 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
   have atSource : ClearCall C sym t mach.mem c0.env := by
     intro invoke taken
     rw [inv]
+    change ¬ Rejected t mach.mem (guardHost C c0.env) at taken
+    rw [envEq] at taken
     exact callClear sym args xs t rfl atoms scalars invoke taken
   have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
     intro invoke taken
@@ -891,7 +893,12 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
     have back : MemAgreeOutside (CellByte ctx.target.allocates) mach.mem c0.st.mem := fun a h => (agree a h).symm
     have same : invocation c0.st.mem c0.env t = invocation mach.mem c0.env t :=
       CpiContract.invocation_agree off.1 off.2 agree
-    exact stable _ _ _ back (same ▸ atSource invoke taken)
+    have decoded : decodeCpiInfos c0.st.mem t.2.1 t.2.2.1.toNat = decodeCpiInfos mach.mem t.2.1 t.2.2.1.toNat :=
+      congrArg CpiInvocation.infos same
+    have sourceTaken : ¬ Rejected t mach.mem c0.env := by
+      unfold Rejected at taken ⊢
+      rwa [decoded] at taken
+    exact stable _ _ _ back (same ▸ atSource invoke sourceTaken)
   have none : solanaSyscallSem.call sym t c0.st.mem (guardHost C c0.env) = .none := stops
   refine ⟨blk, _, found, (reach_back arity (inProg_block (p := ctx.target) List.mem_cons_self found) reached).2 _
     (refusedAt_call (c := guardCursor C c0) head ?_), ?_⟩

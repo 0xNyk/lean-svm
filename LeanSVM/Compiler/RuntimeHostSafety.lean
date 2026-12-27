@@ -1571,7 +1571,7 @@ theorem hostWitness_hostSafe : HostSafe hostWitnessProg hostWitnessCert [] hostW
   have hAgPriv : MemAgreeOutside backendPrivate ir.mem machMem := fun a hNP => hAg a fun hD => hNP (hDPriv a hD)
   rw [show evalCallArgs ir #[0] = (ACC_MEM_LO, 0, 0, 0, 0) by simp [evalCallArgs, hV0]]
   rw [hMem0] at hAgPriv ⊢
-  exact .inr <| emptyAccZeroIxCpiContract hAgPriv ((reach_host_handlers hr.toReach).2.2 rfl) hEnv (fun _ _ => rfl)
+  exact .inr <| .inr <| emptyAccZeroIxCpiContract hAgPriv ((reach_host_handlers hr.toReach).2.2 rfl) hEnv (fun _ _ => rfl)
     (by rw [hHost.resolve_right (fun c => by cases c)]; rfl)
 private def sampleHost : Host :=
   { SvmState.empty.toMeta with returnData := [1, 2, 3, 4], returnDataProgramId := List.replicate 32 1 }
@@ -1710,7 +1710,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
     have h64 : (ACC_MEM_LO + 64 : UInt64).toNat = 0x400000000 + 64 := by decide
     have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
-  · exact .inr <| emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx rfl
+  · exact .inr <| .inr <| emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx rfl
 
 /-- Non-vacuity check on `sampleSyscallArgs`: CPI uses non-null account-memory `ixPtr`,
     `sol_get_return_data` has positive `min len returnData.length`, and hash syscalls have

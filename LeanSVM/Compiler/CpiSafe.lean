@@ -118,14 +118,14 @@ theorem cellCalls_guard [GuardCode] (priv : Ptr → Prop) (p : Program) {x : Inp
     (baseline : x.hostState.cpiBaselineMem = none) :
     CellInvoke.CellCalls p (guardInput (seenBy priv p) x) := by
   intro allocates blk c dst args rest _ reach _
-  refine ⟨guard_respects allocates respects, baseline, fun mem agree answered => ⟨mem, agree, ?_⟩⟩
+  refine ⟨guard_respects allocates respects, baseline, fun _ mem agree answered => ⟨mem, agree, ?_⟩⟩
   obtain ⟨c0, rfl, _⟩ := unguard_reach (first := initCursor p x blk) reach
   cases run : solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs c0.st args) mem
       (guardHost (seenBy priv p) c0.env) with
   | none => exact absurd run answered
   | some r =>
     have clear : seenBy priv p mem (LowerSyscallFraming.invocation mem c0.env (evalCallArgs c0.st args)) :=
-      clear_of_call (host := c0.env) run rfl (not_rejected run)
+      clear_of_call (host := c0.env) run rfl (not_rejected (host := guardHost (seenBy priv p) c0.env) run)
     exact clear.mono fun a cell => .inr (allocates.symm ▸ cell)
 
 /-- If every call that `p` reaches from `x` is clear of a region that holds the cell, the cell has what it asks. -/
@@ -134,10 +134,15 @@ theorem cellCalls_of_callsClear {priv : Ptr → Prop} {p : Program} {x : Input}
     (respects : HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
     (baseline : x.hostState.cpiBaselineMem = none) : CellInvoke.CellCalls p x := by
   intro _ blk c dst args rest entry reach head
-  refine ⟨respects, baseline, fun mem _ answered => ⟨c.st.mem, fun _ _ => rfl, ?_⟩⟩
+  refine ⟨respects, baseline, fun array mem agree answered => ⟨c.st.mem, fun _ _ => rfl, ?_⟩⟩
   cases run : solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs c.st args) mem c.env with
   | none => exact absurd run answered
-  | some r => exact (clear blk c entry reach _ _ _ _ head rfl (not_rejected run)).mono cell
+  | some r =>
+    have taken : ¬ Rejected (evalCallArgs c.st args) c.st.mem c.env := by
+      have at_ := not_rejected run
+      unfold Rejected at at_ ⊢
+      rwa [CpiContract.decodeInfos_agree agree _ _ array]
+    exact (clear blk c entry reach _ _ _ _ head rfl taken).mono cell
 
 /-! ## What a program owes -/
 

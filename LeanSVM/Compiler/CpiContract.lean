@@ -408,11 +408,14 @@ private theorem writeback_le {old new : UInt64} {bound : Nat} (kept : old.toNat 
 theorem window_in_input {m p : Memory} {inv : CpiInvocation} {i : CpiAccountInfo} {cs : CpiCallerSlot}
     (acc : Account i) (slot : cpiSlotAt inv.callerSlots i.lamportsPtr = some cs) (found : Slot cs)
     (checked : cpiDataLensValid m p inv (cpiActiveInfos m inv) = true) (active : i ∈ cpiActiveInfos m inv)
-    (write : cpiMetaAllowsWrite m inv i = true) :
+    (write : cpiMetaAllowsWrite m inv i = true) (lens : cpiInfoLensValid inv.callerSlots inv.infos = true) :
     i.lamportsPtr.toNat + 16 + (cpiWritebackDataLen i.dataLen (memReadU64 p (i.infoPtr + 16))).toNat ≤ 2 ^ 64 := by
   have one := List.all_eq_true.1 checked i active
-  simp only [slot, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at one
-  obtain ⟨⟨_, kept⟩, rest⟩ := one
+  simp only [write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at one
+  obtain ⟨_, rest⟩ := one
+  have kept : i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+    have said := List.all_eq_true.1 lens i (cpiActiveInfos_mem active)
+    simpa only [slot, decide_eq_true_eq] using said
   have grown : cpiGrowthOk inv i (memReadU64 p (i.infoPtr + 16)) = true := by
     cases h : cpiGrowthOk inv i (memReadU64 p (i.infoPtr + 16))
     · rw [h] at rest
@@ -775,8 +778,7 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
         ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
     intro k hk write ck slotK
     have one := List.all_eq_true.1 checked k hk
-    simp only [slotK, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
-      decide_eq_true_eq] at one
+    simp only [write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at one
     obtain ⟨_, rest⟩ := one
     have kept : k.dataLen.toNat ≤ ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
       have said := List.all_eq_true.1 lens k (cpiActiveInfos_mem hk)
@@ -955,7 +957,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
   refine window_misses low _ acc.low ?_ acc.owner acc.data (records i inside)
   dsimp only
   split
-  · exact window_in_input acc slot found checked active (by simpa using write)
+  · exact window_in_input acc slot found checked active (by simpa using write) lens
   · have := acc.high
     change i.lamportsPtr.toNat + 16 + 0 ≤ 2 ^ 64
     omega

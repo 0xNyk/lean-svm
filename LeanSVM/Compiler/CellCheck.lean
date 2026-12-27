@@ -619,7 +619,7 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
     have same := kept _ _ _ _ _ _ _ _ reach
     rw [same.1, same.2.1] at handler
     replace baseline := same.2.2 baseline
-    obtain ⟨m, near, shown⟩ := seen m₂ agree₂ (by rw [run]; exact Option.some_ne_none _)
+    obtain ⟨m, near, shown⟩ := seen (fun i small => allocates ▸ off.2 i small) m₂ agree₂ (by rw [run]; exact Option.some_ne_none _)
     exact invoke_twin (fun q no => (agree₂ q no).symm.trans (agree₁ q no)) handler baseline
       (fun i small => allocates ▸ off.1 i small)
       (fun i small => allocates ▸ off.2 i small) below (fun q no => (near q no).symm.trans (agree₂ q no))
