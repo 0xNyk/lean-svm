@@ -748,6 +748,7 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
       cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs)
     (slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs)
     (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat)
+    (lens : cpiInfoLensValid (invocation m env a).callerSlots (invocation m env a).infos = true)
     (checked : cpiDataLensValid m p (invocation m env a) (cpiActiveInfos m (invocation m env a)) = true) :
     ∀ i ∈ cpiActiveInfos m (invocation m env a),
       i.lamportsPtr.toNat + 16 + (memReadU64 (cpiMemory m p env (invocation m env a)) (i.infoPtr + 16)).toNat
@@ -776,7 +777,10 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
     have one := List.all_eq_true.1 checked k hk
     simp only [slotK, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
       decide_eq_true_eq] at one
-    obtain ⟨⟨_, kept⟩, rest⟩ := one
+    obtain ⟨_, rest⟩ := one
+    have kept : k.dataLen.toNat ≤ ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+      have said := List.all_eq_true.1 lens k (cpiActiveInfos_mem hk)
+      simpa only [slotK, decide_eq_true_eq] using said
     have grown : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16)) = true := by
       cases h : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16))
       · rw [h] at rest
@@ -893,7 +897,8 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
     {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m₁ m₂)
     (handler : RuntimeCpiPrivacy.HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (seen : CallSeen priv env a m₁)
-    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat) :
+    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat)
+    (lens : cpiInfoLensValid env.callerSlots (decodeCpiInfos m₁ a.2.1 a.2.2.1.toNat) = true) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
     invocation_agree seen.header seen.infoArray agree
@@ -933,7 +938,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
       dataLensEq := data_lengths_agree low seen agree proposed records
       dataIncEq := data_increase_agree low seen agree proposed records
       returnedEq := fun checked => returned_agree low seen agree committed records
-        (lengths_fit seen.infos seen.recorded seen.slots below checked)
+        (lengths_fit seen.infos seen.recorded seen.slots below lens checked)
       windowsEq := windows
       windowsDisjoint := fun checked w h => ?_ }
   rw [← windows] at h

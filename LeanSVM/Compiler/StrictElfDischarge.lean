@@ -72,7 +72,7 @@ theorem cpi_syscallArgsSafe_of_contract (vis prot priv : Ptr → Prop)
     {env : Host} {irMem machMem : UInt64 → UInt8}
     (hc : HostMemoryContract priv env a irMem machMem) :
     SyscallArgsSafe vis prot priv "sol_invoke_signed_c" a env irMem machMem :=
-  .inr hc
+  .inr (.inr hc)
 
 /-! ## 2. Runtime admissibility from a frame layout -/
 

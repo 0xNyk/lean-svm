@@ -47,6 +47,15 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
   windowsDisjoint : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
       (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
     ∀ w ∈ cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a), ∀ addr, priv addr → w.contains addr = false
+/-- A call that the syscall refuses before it asks the handler: for its arguments, or for a length that an account
+info says (`cpiInfoLensValid`, which reads the info array and the records). -/
+def Rejected (a : Args) (mem : Memory) (host : SvmMeta) : Prop :=
+  (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255 ||
+    !cpiInfoLensValid host.callerSlots (decodeCpiInfos mem a.2.1 a.2.2.1.toNat)) = true
+theorem rejected_err {a : Args} {s : SvmState} (h : Rejected a s.mem s.toMeta) :
+    sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 s = .err 1 s := by
+  unfold sysInvokeSignedC
+  exact ite_eq_left h
 abbrev HostSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Prop :=
   ∀ f fc d saved dst sym args ss D ir env,
     ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
@@ -688,6 +697,15 @@ theorem createPda_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irM
               fun addr hF => wb_out (SvmState.ofMemMeta machMem md) a.2.2.2.1 addr _ 32 hDigLen hWrap hSep hF⟩
           · simp only [hZ, ↓reduceIte] at hCall
             cases hCall
+private theorem rejected_spillFrame {S F : Ptr → Prop} {a : Args} {env : Host} {irMem machMem : Memory}
+    {rv : UInt64} {mem' : Memory} {env' : Host} (rejected : Rejected a irMem env) :
+    SpillFrame S F (fun m => solanaSyscallSem.call "sol_invoke_signed_c" a m env) irMem machMem rv mem' env' :=
+  sfOf fun hCall => by
+  change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta irMem env) with
+    | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+    | .err _ _ => none) = _ at hCall
+  rw [rejected_err (s := SvmState.ofMemMeta irMem env) rejected] at hCall
+  cases hCall
 theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a → priv a)
     (hF : ∀ a, F a → priv a) (a : Args) (env : Host) (irMem machMem : Memory)
     (rv : UInt64) (mem' : Memory) (env' : Host) (hAgree : MemAgreeOutside S irMem machMem)
@@ -841,7 +859,8 @@ def SyscallArgsSafe (vis prot priv : Ptr → Prop) (sym : String) (a : Args) (en
       decodeSignerSeedGroup irMem a.1 a.2.1.toNat = decodeSignerSeedGroup machMem a.1 a.2.1.toNat ∧
       BytesVisible vis a.2.2.1 32 ∧ a.2.2.2.1.toNat + 32 ≤ 2 ^ 64 ∧ BufferSeparated a.2.2.2.1 32 prot ∧
       ¬ prot a.2.2.2.2
-  | "sol_invoke_signed_c" => (∀ addr, ¬ priv addr) ∨ HostMemoryContract priv env a irMem machMem
+  | "sol_invoke_signed_c" => (∀ addr, ¬ priv addr) ∨ (Rejected a irMem env ∧ Rejected a machMem env) ∨
+      HostMemoryContract priv env a irMem machMem
   | _ => False
 /-- Syscall-argument safety predicate over `ReachD` separating dynamic dirty bytes `D` and
     `ActiveAndSaved` spill bytes from the static privacy region `priv`. -/
@@ -1125,7 +1144,8 @@ theorem syscallArgsSafe_symm {D A priv : Ptr → Prop} {sym : String} {a : Args}
   case h_16 =>
     intro hv
     exact ⟨(h hv).1.symm, (h hv).2⟩
-  case h_17 => exact h.imp_right (hostMemoryContract_symm hAgPriv)
+  case h_17 =>
+    exact h.imp_right (Or.imp (fun rejected => ⟨rejected.2, rejected.1⟩) (hostMemoryContract_symm hAgPriv))
 
 /-- On one memory with no private bytes the spill rule asks nothing. -/
 private theorem spillFrame_nothing_private {S F priv : Ptr → Prop} {op : Memory → Option (UInt64 × Memory × Host)}
@@ -1254,9 +1274,10 @@ theorem syscall_spillFrame_at {A D priv : Ptr → Prop} {ir : IRState} {env : Ho
     · exact spillFrame_noop_clear ((returnData_spillFrame _ _ _ _ _ _ _ _ _ hAg).2 hs)
     · exact spillFrame_noop_clear (createPda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
     · exact spillFrame_noop_clear (pda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
-    · rcases hs with empty | hs
+    · rcases hs with empty | rejected | hs
       · obtain rfl : ir.mem = mem := funext fun a => hAg a fun h => empty a (hSub a h)
         exact spillFrame_noop_clear (spillFrame_nothing_private empty hF)
+      · exact spillFrame_noop_clear (rejected_spillFrame rejected.1)
       · exact spillFrame_noop_clear
           (invokeSigned_spillFrame_sub D A
             priv hSub hF _ _ _ _ _ _ _ hAg hs)

@@ -401,8 +401,19 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
       seeds := shown.seeds.transfer near }
   have whole : CpiContract.CallSeen (CellByte true) env a m₂ :=
     { seen with header := header, infoArray := array }
+  have lens : cpiInfoLensValid env.callerSlots (decodeCpiInfos m₂ a.2.1 a.2.2.1.toNat) = true := by
+    cases said : cpiInfoLensValid env.callerSlots (decodeCpiInfos m₂ a.2.1 a.2.2.1.toNat)
+    · have refused : RuntimeHostSafety.Rejected a m₂ env := by
+        unfold RuntimeHostSafety.Rejected
+        rw [said, Bool.not_false, Bool.or_true]
+      change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta m₂ env) with
+        | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+        | .err _ _ => none) = _ at run
+      rw [RuntimeHostSafety.rejected_err (s := SvmState.ofMemMeta m₂ env) refused] at run
+      cases run
+    · rfl
   have contract : HostMemoryContract (CellByte true) env a m₂ m₁ :=
-    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below
+    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below lens
   have frame := invokeSigned_spillFrame_sub (CellByte true) (CellByte true) (CellByte true) (fun _ h => h)
     (fun _ h => h) a env m₂ m₁ rv mem' env' agree contract
   obtain ⟨mem'', run'⟩ := frame.1 run

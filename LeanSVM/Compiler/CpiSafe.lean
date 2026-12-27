@@ -28,6 +28,7 @@ open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.Cel
 open LeanSVM.Compiler.Meaning (SourceRefusesWith refusal)
 open LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.SBPF
 open LeanSVM.Compiler.OptimizeProofs LeanSVM.Compiler.LowerProgramReplay LeanSVM.Verify
+open LeanSVM.Compiler.RuntimeHostSafety (Rejected rejected_err)
 
 /-! ## What a call may be shown -/
 
@@ -100,18 +101,15 @@ private theorem guard_respects [GuardCode] {priv : Ptr → Prop} {p : Program} {
   · simp only [guardHandler, seen, mt both.2 seen, ↓reduceIte]
     exact ⟨trivial, agree⟩
 
-/-- A call that the host answers is not one that the syscall refuses on its arguments. -/
+/-- A call that the host answers is not one that the syscall refuses before the handler is asked. -/
 private theorem not_rejected {a : Args} {mem mem' : UInt64 → UInt8} {host env' : SvmMeta} {rv : UInt64}
-    (run : solanaSyscallSem.call "sol_invoke_signed_c" a mem host = some (rv, mem', env')) : ¬ Rejected a := by
+    (run : solanaSyscallSem.call "sol_invoke_signed_c" a mem host = some (rv, mem', env')) :
+    ¬ Rejected a mem host := by
   intro rejected
   change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
     | .ok rc s' => some (rc, s'.mem, s'.toMeta)
     | .err _ _ => none) = _ at run
-  have refused : sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) =
-      .err 1 (SvmState.ofMemMeta mem host) := by
-    unfold sysInvokeSignedC Rejected at *
-    rw [ite_eq_left rejected]
-  rw [refused] at run
+  rw [rejected_err (s := SvmState.ofMemMeta mem host) rejected] at run
   cases run
 
 /-- Under the guarded handler a call that is answered on any memory reads nothing of the cell there. -/
