@@ -1338,7 +1338,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  apply _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList\n" ++
     "  simp only [textWitness, _root_.ByteArray.data_append, _root_.Array.toList_append]\n" ++
     "  decide +kernel\n" ++
-    "theorem textInsns : textWitness.insns = wholeInsns.toList := by kernel_rfl\n\n" ++
+    "theorem textInsns : textWitness.insns = wholeInsns.toList :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.eq_of_sameList _ _ (by decide +kernel)\n\n" ++
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
