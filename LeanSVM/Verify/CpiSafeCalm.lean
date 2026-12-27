@@ -92,6 +92,10 @@ private theorem writeU64_patch (s : SvmState) (g : LeanSVM.Compiler.StackHostFre
       { s.writeU64 p v with cpiHandler := g, callerSlots := c } := by
   simp only [SvmState.writeU64, writeU32_patch]
 
+/-- Writing to the log, as an event does. -/
+theorem Calm.log (lines : List String) : Calm (fun s => SvmStep.ok () { s with logs := s.logs ++ lines }) :=
+  ⟨fun _ _ _ => rfl, fun _ _ _ run => by cases run; rfl⟩
+
 theorem Calm.load8 (p : UInt64) : Calm (rawLoadU8 p) := Calm.read _ fun _ _ _ => rfl
 theorem Calm.load16 (p : UInt64) : Calm (rawLoadU16 p) := Calm.read _ fun _ _ _ => rfl
 theorem Calm.load32 (p : UInt64) : Calm (rawLoadU32 p) := Calm.read _ fun _ _ _ => rfl
@@ -285,7 +289,17 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurr
         mkForallFVars #[h] (mkApp type.appFn! no))
       goal.assign (mkAppN (mkConst (pick ``Calm.ite ``Blind.ite)) #[α, c, inst, yes, no, first, second])
       return ← again [first.mvarId!, second.mvarId!]
-    -- `pure` or `fail` already unfolded
+    -- the log, then `pure` or `fail` already unfolded
+    let log ← mkConstWithFreshMVarLevels ``Calm.log
+    let saved ← saveState
+    try
+      let to ← if blind then
+          let [calm] ← goal.apply (← mkConstWithFreshMVarLevels ``Calm.blind) | failure
+          pure calm
+        else pure goal
+      let [] ← to.apply log | failure
+      return
+    catch _ => saved.restore
     for leaf in [pick ``Calm.pure ``Blind.pure, pick ``Calm.fail ``Blind.fail] do
       let saved ← saveState
       try
