@@ -486,7 +486,8 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       hExpEq mint _ geom.mintOk, hExpEq dst _ geom.dstOk]
   obtain ⟨prop, hCall0, hProp⟩ := hCallee u buf signersPtr (by omega) hBufPos
     (fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) (wire.origDataLens.trans hALens) wire.programPtr mPtrEq mLen4 wire.dataPtr
+    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) (wire.origDataLens.trans hALens) wire.programPtr mPtrEq mLen4
+        wire.dataPtr
     hDataLen10 hInfosS0 hMetas4 hOp12 hAmtU hDecU hAccInfosValid hPriv (hSeeds u scU).2
   have hSrcSpan := geom.srcSpan
   have hDstSpan := geom.dstSpan

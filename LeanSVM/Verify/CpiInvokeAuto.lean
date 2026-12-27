@@ -893,10 +893,12 @@ theorem CpiInvokeSpec.lookup {s u call program ix entries views i a w sg}
     (ha : AccountHeader a) (headers : ∀ v ∈ views, AccountHeader v) (inViews : a ∈ views)
     (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta a w sg)) :
     ∃ info r, resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a) = some info ∧
-      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i = some r := by
+      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i =
+          some r := by
   rw [wire.metaInfo, idx]
   obtain ⟨info, hSome⟩ := resolveKey_expectedCpiInfos_isSome s call.infosPtr views a inViews
-  obtain ⟨r, taken, found⟩ := takenOr (mem := u.mem) (slots := (call.inv u).callerSlots) (pk := AccountView.keyPtr a) (info := info)
+  obtain ⟨r, taken, found⟩ := takenOr (mem := u.mem) (slots := (call.inv u).callerSlots) (pk :=
+      AccountView.keyPtr a) (info := info)
   refine ⟨info, r, hSome, taken, ?_⟩
   change Option.or _ (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey u a)) = some r
   rw [keyAbove ha hi wire.above, resolveViews hi wire.above _ _ _ headers, hSome]
@@ -1538,12 +1540,14 @@ theorem CpiInvokeSpec.lookup_window {s u call program ix entries views i a w sg}
     (windows : ∀ v ∈ views, AccWindow v) (inViews : a ∈ views)
     (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta a w sg)) :
     ∃ info r, resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a) = some info ∧
-      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i = some r := by
+      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i =
+          some r := by
   have agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x :=
     fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [wire.metaInfo, idx]
   obtain ⟨info, hSome⟩ := resolveKey_expectedCpiInfos_isSome s call.infosPtr views a inViews
-  obtain ⟨r, taken, found⟩ := takenOr (mem := u.mem) (slots := (call.inv u).callerSlots) (pk := AccountView.keyPtr a) (info := info)
+  obtain ⟨r, taken, found⟩ := takenOr (mem := u.mem) (slots := (call.inv u).callerSlots) (pk :=
+      AccountView.keyPtr a) (info := info)
   refine ⟨info, r, hSome, taken, ?_⟩
   change Option.or _ (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey u a)) = some r
   rw [keyAbove_window wa agree, resolveViews_window agree _ _ _ windows, hSome]
@@ -1556,7 +1560,8 @@ theorem CpiInvokeSpec.lookup_inAccMem {s u call program ix entries views i a w s
     (mems : ∀ v ∈ views, inAccMem v 88) (inViews : a ∈ views)
     (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta a w sg)) :
     ∃ info r, resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a) = some info ∧
-      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i = some r :=
+      cpiTakenFor u.mem (call.inv u).callerSlots (AccountView.keyPtr a) info r ∧ cpiMetaInfo u.mem (call.inv u) i =
+          some r :=
   wire.lookup_window hi (AccWindow.of_inAccMem ma) (fun v hv => AccWindow.of_inAccMem (mems v hv))
     inViews idx
 
@@ -5061,7 +5066,8 @@ theorem metasFirst_tail_forward {s₀ sIn : SvmState} {reserve buf : Ptr} {wAll 
     Nat.mod_eq_of_lt he40
   have kMLt : (40 : Ptr).toNat ≤ reserve.toNat := by omega
   have kILt : (UInt64.ofNat (40 + 16 * entries.length)).toNat ≤ reserve.toNat := by omega
-  exact of_metasFirst_seq_forward (callerSlots := callerSlots) (plain := plain) (wM := 16 * entries.length) (wI := 56 * views.length)
+  exact of_metasFirst_seq_forward (callerSlots := callerSlots) (plain := plain) (wM := 16 * entries.length) (wI :=
+      56 * views.length)
     b (metasFirstLayout buf entries views groups count) program ix
     fit scIn windows eWins nodup rfl rfl rfl rfl rfl hkA (by omega) (by omega) (by omega)
     (fun _ => b.off_ne_zero kMLt) (fun _ => b.off_ne_zero kILt) entryFlags seedsValid priv baseOk callee
@@ -5115,7 +5121,8 @@ theorem metasFirst_two_one_forward {s₀ sIn : SvmState} {reserve buf : Ptr}
   have winRw := AccWindow.of_inAccMem88 mRw
   have wins := forall_mem_two (AccWindow.of_inAccMem88 mRo) winRw
   have eWins := forall_mem_singleton (P := fun e : MetaEntry => AccWindow e.1) (a := (rw, w, sg)) winRw
-  exact metasFirst_tail_forward (callerSlots := callerSlots) (plain := plain) b program ix [(rw, w, sg)] [ro, rw] groups count scIn
+  exact metasFirst_tail_forward (callerSlots := callerSlots) (plain :=
+      plain) b program ix [(rw, w, sg)] [ro, rw] groups count scIn
     lenFit rfl (Nat.le_add_right 1 254) (Nat.le_add_right 2 253) wins eWins
     (nodup_keys_two distinct)
     (fun e he => by
@@ -5180,7 +5187,8 @@ theorem invokeLayout_forward {reserve : UInt64} {order : CpiMarshalOrder} {L : P
     simpa only [buf, aligned] using stackAlloc_ok reserve s
   have scratch : CpiScratchFrame buf s.stackSp s { s with stackSp := buf } :=
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
-  obtain ⟨u, hMarshal, wire, scU⟩ := marshalLayout_ok order lay program ix fit scratch (Nat.le_refl _) viewWindows entryWindows plain
+  obtain ⟨u, hMarshal, wire, scU⟩ := marshalLayout_ok order lay program ix fit scratch (Nat.le_refl _) viewWindows
+      entryWindows plain
   have mEq : (lay.call.inv u).metasPtr = lay.metasPtr := by
     have ib : lay.ixPtr.toNat + 40 ≤ s.stackSp.toNat := fit.ixBounds.2
     have sl := fit.stackLimit
@@ -5464,7 +5472,8 @@ theorem invokeMetasFirst_forward {reserve : UInt64} {s : SvmState} {program : Ac
     let lay := metasFirstLayout (s.stackSp - reserve) entries views groups count
     ∃ u t, invokeMetasFirst reserve program ix entries views groups count s = .ok () t ∧
       CpiForwardSpec s u t lay.call program ix entries views reserve.toNat :=
-  metasFirst_forward_aux (callerSlots := callerSlots) (plain := plain) (order := .metasFirst) aligned fit room bufNz mc vc
+  metasFirst_forward_aux (callerSlots := callerSlots) (plain := plain) (order :=
+      .metasFirst) aligned fit room bufNz mc vc
     entryFlags seedsValid entryWindows viewWindows nodup priv baseOk callee
 
 /-- Constructive forward execution for `invokeSigned` under `AccWindow` bounds. -/
@@ -5501,7 +5510,8 @@ theorem invokeSigned_forward {reserve : UInt64} {s : SvmState} {program : Accoun
     let call := callArgs (s.stackSp - reserve) entries views groups count
     ∃ u t, invokeSigned reserve program ix entries views groups count s = .ok () t ∧
       CpiForwardSpec s u t call program ix entries views reserve.toNat :=
-  metasFirst_forward_aux (callerSlots := callerSlots) (plain := plain) (order := .infosFirst) aligned fit room bufNz mc vc
+  metasFirst_forward_aux (callerSlots := callerSlots) (plain := plain) (order :=
+      .infosFirst) aligned fit room bufNz mc vc
     entryFlags seedsValid entryWindows viewWindows nodup priv baseOk callee
 
 end CpiMarshalForward

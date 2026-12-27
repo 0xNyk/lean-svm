@@ -417,7 +417,8 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
     `createRecordEffect` on `mid`, and the record exists. The next two facts say that its lamport arithmetic is
     exact: `payer` had what it paid, and the target's sum does not wrap. The rest is what the step checked:
     before, the target belonged to the System program and had no data. The first slot is the System program,
-    and `payer` and target are writable and differ. `lens` says that the runtime's records of the accounts are those of the
+    and `payer` and target are writable and differ. `lens` says that the runtime's records of the accounts are those
+        of the
     input, as after any writes of the handler.
 
     It creates a record at the account in slot `T`. It does not say which address that is: nothing here

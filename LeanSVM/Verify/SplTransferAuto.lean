@@ -500,7 +500,8 @@ private theorem mirror_self
         · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0⟩
       · have hAmong' : cs ∈ s0.callerSlots := hPrepSlots ▸ hAmong
         rw [hIs]
-        exact ⟨authority, by simp, hAuthLo, by omega, congrArg CpiAccountInfo.lamportsPtr (hAuthRec cs hAmong' hProgram (hKey.trans hAuthKeys)).1,
+        exact ⟨authority, by simp, hAuthLo, by omega, congrArg CpiAccountInfo.lamportsPtr (hAuthRec cs hAmong'
+            hProgram (hKey.trans hAuthKeys)).1,
           memEq32_self sPrep.mem _⟩
     by_cases hSig : accCallerSigner s0 acc = true
     · left
@@ -660,7 +661,8 @@ theorem tokenTransferCheckedSigned_self_ok
   have ha32 := ptr_add (b := a) 32 32 (by omega)
   rw [show a + 40 = a + 32 + 8 by rw [u64_add_assoc]; rfl,
       show a + 88 = a + 32 + 56 by rw [u64_add_assoc]; rfl] at hOk
-  obtain ⟨sA, hASp, hAH, hAC, _, hASl, ⟨hAPriv, hPdaSlots⟩, hPdaBuf, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
+  obtain ⟨sA, hASp, hAH, hAC, _, hASl, ⟨hAPriv, hPdaSlots⟩, hPdaBuf, hPdaOut, hExec⟩ :=
+      pda3_stores_bind_ok (by omega) hOk
   have hsA0Eq : sA0 = writePubkey s1 a ⟨source, mint, dest, pdaAuthority⟩ := by
     rw [hsA0, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := source) (v1 := mint) (v2 := dest) (v3 := pdaAuthority) (s := s1)

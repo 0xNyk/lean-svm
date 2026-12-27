@@ -427,7 +427,8 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
       (b.slotPtr (idx address.account).val) owner) =>
     allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
     payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (DslCreateRecord.records_of_frame b memory' ready.lens (full payer))
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (DslCreateRecord.records_of_frame b memory' ready.lens (full
+          payer))
     (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
       exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))

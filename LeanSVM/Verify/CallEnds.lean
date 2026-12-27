@@ -501,7 +501,8 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
       have at_ : (e.1 + ABI.accIsExecutableOffset).toNat = e.1.toNat + 3 :=
         u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
       have plain : mid.readU8 (e.1 + ABI.accIsExecutableOffset) = 0 := (same _ (by omega)).symm.trans zero
-      have keys : memReadBytes u.mem (AccountView.keyPtr e.1) 32 = memReadBytes mid.mem (AccountView.keyPtr e.1) 32 := by
+      have keys : memReadBytes u.mem (AccountView.keyPtr e.1) 32 = memReadBytes mid.mem (AccountView.keyPtr e.1) 32 :=
+          by
         have keyAt : (AccountView.keyPtr e.1).toNat = e.1.toNat + 8 := keyPtr_toNat_of_lt (by omega)
         exact DslBoundCpiExt.memReadBytes_congr_ext (by omega) fun i hi => here _ (by
           rw [DslBoundCpiExt.add_ofNat_toNat_ext (by omega)]

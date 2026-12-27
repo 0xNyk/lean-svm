@@ -945,7 +945,8 @@ theorem cpiCalleeAccSpec_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation}
     unfold cpiIsExecutableKey cpiCallerSlotLookup
     rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, key]
   unfold cpiCalleeAccSpec
-  simp only [program, cpiMetaAllowsSign_same_key eq same, cpiMetaAllowsWrite_same_key eq same, owner, lamports, size, key]
+  simp only [program, cpiMetaAllowsSign_same_key eq same, cpiMetaAllowsWrite_same_key eq same, owner, lamports, size,
+      key]
 
 /-- Build `SerializedAccSpec`s over resolved CPI accounts with 8-byte duplicate aliases. -/
 def cpiCalleeAccSpecsAux (mem : UInt64 → UInt8) (inv : CpiInvocation)

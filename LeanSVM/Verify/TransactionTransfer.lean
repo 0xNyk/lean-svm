@@ -183,7 +183,8 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
     transfer_geometry slots same
   dsimp only [slots] at tokLo tokNW tokId srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW keys apart
   have records (i : ι) : OwnRecord mid (b.slotPtr (idx i).val) := by
-    refine (OwnRecord.of_bundle b (full i)).of_header lens (Nat.le_of_lt (slot_accPtrOk b (full i)).2) fun x from_ to_ _ =>
+    refine (OwnRecord.of_bundle b (full i)).of_header lens (Nat.le_of_lt (slot_accPtrOk b (full i)).2) fun x from_ to_
+        _ =>
       (b.hdr_unchanged_of_inDirtyDataSlots same (full i) x ?_).symm
     have size : (88 : UInt64).toNat = 88 := rfl
     unfold inSpan

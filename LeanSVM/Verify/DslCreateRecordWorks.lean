@@ -315,7 +315,8 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
       exact ⟨s, rfl, fun _ _ _ => rfl⟩
   have caller1 := keeps_fundRecord _ _ _ _ _ _ _ fund
   obtain ⟨down1, up1, -, -, -, -, -, -, -, frame1⟩ := topUp_ok policy rfl (by omega) top L sysId
-    (fun h => differ ((R.slot fullP).1.symm.trans (h.trans (R.slot T.full).1))) payerRec (.of_noProgramRecord (R.noRecord T fun _ _ => rfl)) fund
+    (fun h => differ ((R.slot fullP).1.symm.trans (h.trans (R.slot T.full).1))) payerRec (.of_noProgramRecord
+        (R.noRecord T fun _ _ => rfl)) fund
   have kept1 (x : Ptr) (hx : s.stackSp.toNat ≤ x.toNat) (h1 : ¬ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x)
       (h2 : ¬ inSpan (b.slotPtr k.val + ABI.accLamportsOffset) 8 x) : s1.mem x = s.mem x := by
     by_cases below : x.toNat < STACK_MEM_HI.toNat

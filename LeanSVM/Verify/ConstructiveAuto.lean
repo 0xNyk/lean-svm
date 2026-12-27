@@ -1803,9 +1803,11 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
   have keys (a : AccountView) (ha : a ∈ [src, mint, dst, auth]) :
       memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
     rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
-  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
+  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none
+      :=
     (input.records src (by simp)).noProgramRecord input.sourcePlain (keys src (by simp))
-  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
+  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none
+      :=
     (input.records dst (by simp)).noProgramRecord input.destPlain (keys dst (by simp))
   have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
   have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
@@ -2512,9 +2514,11 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   have keys (a : AccountView) (ha : a ∈ [src, mint, dst, auth]) :
       memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
     rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
-  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
+  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none
+      :=
     (input.records src (by simp)).noProgramRecord input.sourcePlain (keys src (by simp))
-  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
+  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none
+      :=
     (input.records dst (by simp)).noProgramRecord input.destPlain (keys dst (by simp))
   have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
   have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
@@ -2557,7 +2561,8 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   have tokenCall : isSplTokenV1Inv pre.mem inv := by
     rw [isSplTokenV1Inv_iff_readPubkey, invKey, sameKey _ input.tokenSpan]
     exact input.tokenKey
-  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si (expectedCpiInfo s q mint) di ar [] tokenCall
+  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si (expectedCpiInfo s q mint) di ar []
+      tokenCall
     (by
       rw [invLen]
       decide)

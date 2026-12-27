@@ -465,7 +465,8 @@ theorem lens_tokenTransferChecked {tokProg source mint dest authority : AccountV
     {decimals : UInt8} {s t : SvmState}
     (run : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s = .ok () t) :
     t.callerSlots = s.callerSlots := by
-  have whole : CallLinked.KeepsTables (CPI.tokenTransferChecked tokProg source mint dest authority amount decimals) := by
+  have whole : CallLinked.KeepsTables (CPI.tokenTransferChecked tokProg source mint dest authority amount decimals) :=
+      by
     have eq : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals = (do
         let accs4 ← stackAlloc 32
         storeU64 accs4 0 source
