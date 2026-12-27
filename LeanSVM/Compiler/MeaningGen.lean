@@ -466,8 +466,8 @@ private structure State where
   /-- How the program's successes encode `()`. -/
   unit : Option String := none
   next : Nat := 0
-  /-- Finished declarations, a block after the blocks it calls. -/
-  decls : Array String := #[]
+  /-- Finished blocks, a block after the blocks it calls: its definition, and the theorem about its code. -/
+  decls : Array (String × String) := #[]
   /-- The blocks' code, a block before the blocks cut out of it. -/
   codes : Array String := #[]
   /-- For each block's code: the code it is cut from, the way down from there, and how many cuts
@@ -1211,11 +1211,11 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
   let value := if pureResult then s!"{lib}pureStep _enc_ ({name} {names}) mc"
     else s!"{lib}liftStep _enc_ ({name} {names}) mc"
   let decl :=
-    s!"def {name}{params} : {type} :=\n  {indent term}\n\n" ++
+    (s!"def {name}{params} : {type} :=\n  {indent term}\n\n",
     s!"theorem {name}_lowered (call : {lib}Calls){params} (l : {lib}Vars) (J : {lib}Jps) (mc)" ++
     s!"{hyps} :\n    {lib}denote monoProg monoRodata call {name}Code l J mc\n" ++
     s!"      = {value} := by\n" ++
-    s!"  unfold {name}\n" ++ String.join (proof.map (s!"  {·}\n")) ++ "\n"
+    s!"  unfold {name}\n" ++ String.join (proof.map (s!"  {·}\n")) ++ "\n")
   modify fun s => { s with decls := s.decls.push decl, funs := s.funs.push name }
   let facts := String.join (used.map fun n => s!" {hypName own n}") ++ (if guardHere then " hg" else "")
   pure (s!"{name}{args}", s!"exact {name}_lowered call{args} _ _ _{facts}{proofs}{joinProofs}")
@@ -1472,6 +1472,15 @@ private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
       else s!"({lambda}{call})"
     | none => "_"
 
+/-- The text of one function, in the parts that can be checked in modules of their own. -/
+private structure Parts where
+  /-- The definitions. They come before all theorems, in the order of the functions. -/
+  defs : String
+  /-- What the blocks' code computes. It takes what it needs of the callees as premises. -/
+  lowered : String
+  /-- The comparison with the source, and the properties. It names theorems of the callees. -/
+  source : String
+
 /-- The text of the functions read so far, and what the ones after them use of it. -/
 private structure Read where
   st : State := {}
@@ -1480,6 +1489,8 @@ private structure Read where
   sources : List (Lean.Name × String) := []
   /-- The sources that this text defines itself, and what it reads back of functions without a source. -/
   copies : List String := []
+  /-- `text` in parts, one for each function. -/
+  parts : List Parts := []
 
 /-- Reads one function back, after those that it calls. -/
 private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig)
@@ -1596,30 +1607,39 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
     | some m =>
       s!"fun args => {level} + (match args with\n      | {pattern} => ({m.term now}).toNat\n      | _ => 0)"
     | none => s!"fun _ => {level}"
+  let mut defs := ""
   if let some (_, source, unfolded) := copy then
     let all := " ".intercalate ws
-    text := text ++
+    defs :=
       s!"def {src}{binders} : {type} :=\n  {source}\n\n" ++
       s!"theorem {src}_eq{binders} :\n    {src} {all} = {unfolded.replace "_src_" src} :=\n" ++
       s!"  _root_.LeanSVM.Verify.StepLoop.steps.eq_def _ _ _\n\n"
     copies := copies ++ [src]
-  text := text ++
+  let bodyDef :=
     s!"def {body} : _root_.LeanSVM.Compiler.LowerSource.MonoCode :=\n" ++
     s!"  (monoProg.decls[{index}]'(by decide)).body\n\n" ++
-    String.join st.codes.toList ++ (String.join st.decls.toList).replace "_enc_" enc ++
-    s!"def {fn}{binders} : {type} := {root} {rootArgs}\n\n" ++
+    String.join st.codes.toList
+  let blocks := st.decls.toList.map fun (d, t) => (d.replace "_enc_" enc, t.replace "_enc_" enc)
+  let fnDef := s!"def {fn}{binders} : {type} := {root} {rootArgs}\n\n"
+  let fnLowered :=
     (s!"theorem {fn}_lowered (call : {lib}Calls){lowered}{hyps} (mc) :\n").replace "_enc_" enc ++
     s!"    {lib}denote monoProg monoRodata call (monoProg.decls[{index}]'(by decide)).body\n" ++
     s!"      {env'} [] mc\n" ++
     s!"      = {value} :=\n" ++
-    s!"  {root}_lowered call {rootArgs} _ _ _{facts}{looks}\n\n" ++
+    s!"  {root}_lowered call {rootArgs} _ _ _{facts}{looks}\n\n"
+  let entryDef :=
     s!"def {fn}Entry : {lib}Fn :=\n" ++
     s!"  ⟨{reprStr f.name}, monoProg.decls[{index}]'(by decide),\n" ++
     s!"    fun args => match args with\n" ++
     s!"      | {pattern} => {runValue}\n" ++
     s!"      | _ => fun _ => _root_.Option.none,\n" ++
-    s!"    {meas}⟩\n\n" ++
-    (if s.lifted then "" else source ++ same)
+    s!"    {meas}⟩\n\n"
+  let compare := if s.lifted then "" else source ++ same
+  text := text ++ defs ++ bodyDef ++ String.join (blocks.map fun (d, t) => d ++ t) ++ fnDef ++ fnLowered ++
+    entryDef ++ compare
+  let before := text.length
+  defs := defs ++ bodyDef ++ String.join (blocks.map (·.1)) ++ fnDef ++ entryDef
+  let lowering := String.join (blocks.map (·.2)) ++ fnLowered
   if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
   let total := s.monadic && !isEntry && !fails f.body &&
     (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
@@ -1671,7 +1691,8 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   if total then
     text := text ++ property "total" s!"{lib}Total" "svm_total_step"
   st := { st with own := st.own.filter (!·.self) ++ [own] }
-  return { st, text, sources, copies }
+  let parts := done.parts ++ [⟨defs, lowering, compare ++ (text.drop before).toString⟩]
+  return { st, text, sources, copies, parts }
 
 /-- The table of the functions `read`, callees first, and of those of the SDK. -/
 private def tableText (m : MonoProgram) (read : List MonoDecl) : String :=
@@ -1823,11 +1844,23 @@ def renderEach (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Si
   let closing ← if read.length == out.length then closingText m entry done.st decls else pure ""
   return (out, tableText m decls ++ String.join (sounds.map (·.marked)) ++ closing)
 
+/-- The declarations about the source, as one text and in parts. -/
+structure Rendered where
+  whole : String
+  /-- What every other part needs. -/
+  defs : String
+  /-- One text for each function, in no order. -/
+  lowered : List String
+  /-- One text for each function, after those of the functions that it calls. -/
+  sources : List String
+  /-- What follows from all of them. -/
+  closing : String
+
 /-- The declarations about the source: `meaningCorrespondence` states that the lowered
 program `monoProg` computes what `entry` does. `sig` gives what each function of the program
 is in the source. -/
 def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
-    Except String String := do
+    Except String Rendered := do
   let some d := m.decls.head? | .error "no declaration"
   unless d.name == m.entry do .error "the entry is not the first declaration"
   let [_] := d.params | .error "lowered entry does not take a single pointer"
@@ -1837,6 +1870,14 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
     read ← readFunction m entry sig read f height
   let st := read.st
   let todo := todo.map (·.1)
-  return read.text ++ tableText m todo ++ String.join (← soundTexts m st todo) ++ (← closingText m entry st todo)
+  let table := tableText m todo
+  let sounds ← soundTexts m st todo
+  let closing ← closingText m entry st todo
+  return {
+    whole := read.text ++ table ++ String.join sounds ++ closing
+    defs := String.join (read.parts.map (·.defs)) ++ table
+    lowered := (read.parts.zip sounds).map fun (p, sound) => p.lowered ++ sound
+    sources := (read.parts.map (·.source)).filter (!·.isEmpty)
+    closing }
 
 end LeanSVM.Compiler.MeaningGen

@@ -165,11 +165,10 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
   go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
-    `chunks`, which only need `base` and can be compiled at the same time, then `final`, which
-    holds the statement. -/
+    `chunks`, each with the other chunks that it imports, then `final`, which holds the statement. -/
 structure KernelModules where
   base : Option (String × String)
-  chunks : List (String × String)
+  chunks : List (String × List String × String)
   final : String
 
 /-- What the proof about the source needs, before the imports of the certificate itself. -/
@@ -195,20 +194,61 @@ def everyImport : List String :=
     than are compiled at a time, so that one dear module does not hold back the rest. -/
 private def sideModules : Nat := 32
 
-/-- Compiles `names`, `jobs` at a time, in the order given as far as the workers are free. -/
-private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat) (names : List String) :
-    IO (List IO.Process.Output) := do
-  let queue ← IO.mkRef names
+/-- Texts joined into modules: each takes those that follow it until it is `size` bytes long. -/
+private def pack (size : Nat) (texts : List String) : List String :=
+  let (done, last) := texts.foldl (init := (([] : List String), "")) fun (done, last) t =>
+    if last.isEmpty then (done, t)
+    else if size < last.utf8ByteSize + t.utf8ByteSize then (last :: done, t)
+    else (done, last ++ t)
+  (if last.isEmpty then done else last :: done).reverse
+
+/-- The names of the theorems of `text`. -/
+private def theoremNames (text : String) : List String :=
+  (text.splitOn "\n").filterMap fun line =>
+    if line.startsWith "theorem " then
+      some ((line.drop 8).takeWhile fun c => c.isAlphanum || c == '_').toString
+    else none
+
+private def words (text : String) : Std.HashSet String :=
+  Std.HashSet.ofList <| (text.split fun c => !(c.isAlphanum || c == '_')).toList.map (·.toString)
+
+/-- The modules of the read-back, by name, imports and body: the definitions, then the comparisons with the source,
+which import those of the callees, then what the blocks' code computes, which imports nothing of each other. -/
+private def readBackModules (modName : String) (m : MeaningGen.Rendered) : List (String × List String × String) :=
+  let defs := s!"{modName}_defs"
+  let named (kind : String) (texts : List String) :=
+    texts.zipIdx.map fun (t, i) => (s!"{modName}_{kind}{i}", t)
+  -- A source module holds little text and dear proofs.
+  let sources := named "source" (pack 8000 m.sources)
+  let lowered := named "lowered" (pack 200000 m.lowered)
+  let homes : Std.HashMap String String := sources.foldl (init := {}) fun homes (name, t) =>
+    (theoremNames t).foldl (·.insert · name) homes
+  let module (name text : String) :=
+    let used := words text
+    let needs := sources.filterMap fun (other, _) =>
+      if other != name && used.any (fun w => homes[w]? == some other) then some other else none
+    (name, defs :: needs, text)
+  (defs, [], m.defs) :: (sources ++ lowered).map fun (name, t) => module name t
+
+/-- Compiles the modules, `jobs` at a time: each after those that it imports, and otherwise in the order given. -/
+private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
+    (modules : List (String × List String)) : IO (List IO.Process.Output) := do
+  -- What waits, and what is compiled.
+  let state ← IO.mkRef (modules, (Std.HashSet.emptyWithCapacity : Std.HashSet String))
   let outs ← IO.mkRef ([] : List IO.Process.Output)
   let worker : IO Unit := do
     repeat
-      let next ← queue.modifyGet fun
-        | [] => (none, [])
-        | name :: rest => (some name, rest)
-      let some name := next | break
+      let (next, waiting) ← state.modifyGet fun (queue, done) =>
+        match queue.find? fun (_, needs) => needs.all done.contains with
+        | some (name, _) => ((some name, true), queue.filter (·.1 != name), done)
+        | none => ((none, !queue.isEmpty), queue, done)
+      let some name := next
+        | if waiting then IO.sleep 200; continue else break
       let out ← compile name
       outs.modify (· ++ [out])
-  let tasks ← (List.range (min jobs names.length)).mapM fun _ => IO.asTask worker .dedicated
+      -- After a failure the ones that import it fail too, and say so.
+      state.modify fun (queue, done) => (queue, done.insert name)
+  let tasks ← (List.range (min jobs modules.length)).mapM fun _ => IO.asTask worker .dedicated
   for t in tasks do
     IO.ofExcept t.get
   outs.get
@@ -252,11 +292,11 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let rest := (parts.rest.take (parts.rest.length - footer.length)).toString
   let meaning ← MeaningGen.render ev.monoProg entryStr (meaningSig env)
   let imports := proofImports ++ (if calls then callImports else "")
-  let tail := rest ++
-    dischargeSection entryStr so (statesCertifiedElf res) calls meaning ++ footer
+  let tail (text : String) := rest ++
+    dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
   let count := min jobs parts.chunks.length
   if jobs < 2 || parts.chunks.length < 16 then
-    let whole := { parts with rest := tail }
+    let whole := { parts with rest := tail meaning.whole }
     return { base := none, chunks := [], final := imports ++ whole.whole }
   -- Round robin: the later chunks are the dearer ones.
   let numbered := parts.chunks.zipIdx
@@ -275,9 +315,14 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
   -- The chunk modules are the longest, so they are started first and the others fill in behind them.
-  let beside := chunkMods ++ sideMods
-  let final := imports ++ "".intercalate (beside.map fun (m, _) => s!"import {m}\n") ++
-    s!"import {modName}_base\n" ++ parts.header ++ tail
+  let own (needs : List String) (name body : String) :=
+    let others := "".intercalate (needs.map fun n => s!"import {n}\n")
+    (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
+  let beside := (chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
+    (readBackModules modName meaning).map fun (name, needs, body) =>
+      own needs name (parts.header ++ body ++ "\n" ++ footer)
+  let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
+    s!"import {modName}_base\n" ++ parts.header ++ tail meaning.closing
   return { base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
            chunks := beside, final }
 
@@ -379,7 +424,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
   -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
-  let written := mods.base.toList ++ mods.chunks
+  let written := mods.base.toList ++ mods.chunks.map fun (name, _, text) => (name, text)
   let unlisted := (mods.final :: written.map (·.2)).flatMap libraryImports |>.filter fun m =>
     m != targetMod && !everyImport.contains m
   unless unlisted.isEmpty do
@@ -392,13 +437,12 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.FS.createDirAll dir
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  let parts := mods.base.toList ++ mods.chunks
-  for (name, src) in parts do
+  for (name, src) in written do
     IO.FS.writeFile (dir / s!"{name}.lean") src
   IO.FS.writeFile file mods.final
   IO.println s!"certificate : {file}"
   unless mods.chunks.isEmpty do
-    IO.println s!"              and {parts.length} modules beside it, up to {jobs} at a time"
+    IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
@@ -411,7 +455,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   if let some (name, _) := mods.base then
     outs := [← compile name]
   if outs.all (·.exitCode == 0) then
-    outs := outs ++ (← compileAll compile jobs (mods.chunks.map (·.1)))
+    outs := outs ++ (← compileAll compile jobs (mods.chunks.map fun (name, needs, _) => (name, needs)))
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
   let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
