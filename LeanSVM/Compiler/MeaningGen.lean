@@ -903,8 +903,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let selfInside := inside.any fun f => known'.any fun o => o.name == f && o.self
     let guardArg := if premise.isSome && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
-    for f in inside do
-      hyps := s!"\n    ({hypName known' f} : {fact known' (fun i => s!"v{st.params[i]?.getD 0}") f})" ++ hyps
+    -- In the order of `inside`: the arguments below are given in that order.
+    hyps := String.join (inside.map fun f =>
+      s!"\n    ({hypName known' f} : {fact known' (fun i => s!"v{st.params[i]?.getD 0}") f})") ++ hyps
     for k in jumps jb do
       hyps := hyps ++ s!"\n    (hj{k} : {← joinFact around "J" k})"
     let outer := (jumps jb).map fun k => s!" hj{k}"
