@@ -2448,6 +2448,23 @@ def lookupConsts (m : List (BlockId × List (VReg × UInt64))) (bid : BlockId) :
   | some (_, cs) => cs
   | none => []
 
+/-- The constant facts by the numbers of their blocks, so that the kernel finds a block's facts without
+walking the list. From the right, so that the first entry of a number stays, as in `lookupConsts`. -/
+def constTable (m : List (BlockId × List (VReg × UInt64))) : NatTrie (List (VReg × UInt64)) :=
+  m.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
+
+theorem constTable_get (m : List (BlockId × List (VReg × UInt64))) (bid : BlockId) :
+    ((constTable m).get bid).getD [] = lookupConsts m bid := by
+  induction m with
+  | nil => rfl
+  | cons p ps ih =>
+    obtain ⟨k, cs⟩ := p
+    unfold constTable lookupConsts at *
+    rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
+    by_cases h : bid = k
+    · simp [h]
+    · simp [h, beq_false_of_ne (Ne.symm h), ih]
+
 /-- Abstract transfer of constant facts through a single `Stmt`. -/
 def stepConstsStmt (cs : List (VReg × UInt64)) (s : Stmt) : List (VReg × UInt64) :=
   match s with
@@ -2544,16 +2561,16 @@ example : checkJtTerm (findBlock? []) [] [] 0 (.retTagWord 0 1) (.retTagWord 0 1
     checkJtTerm (findBlock? []) [] [] 0 (.retTagWord 0 1) (.ret 0) = false := by
   decide
 
-/-- `checkJumpThreadStep` with the block lookup of `f` as a function. -/
-def checkJumpThreadStepWith (get : BlockId → Option Block) (f f' : Func)
-    (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) : Bool :=
+/-- `checkJumpThreadStep` with the lookups of the blocks of `f` and of their facts as functions. -/
+def checkJumpThreadStepWith (get : BlockId → Option Block)
+    (facts : BlockId → List (VReg × UInt64)) (f f' : Func) (dParams : List VReg) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
   (f.blocks.size == f'.blocks.size) &&
-  (lookupConsts constMap 0).isEmpty &&
+  (facts 0).isEmpty &&
   (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
-    let endCs := stepConstsStmts (lookupConsts constMap b.id) b.stmts.toList
+    let endCs := stepConstsStmts (facts b.id) b.stmts.toList
     (b.id == b'.id) &&
     (b.params == b'.params) &&
     decide (b.stmts = b'.stmts) &&
@@ -2563,7 +2580,7 @@ def checkJumpThreadStepWith (get : BlockId → Option Block) (f f' : Func)
     -- Constant invariant is inductive on all edges of `b.term`
     b.term.edges.all (fun (tgt, args) =>
       match get tgt with
-      | some tb => checkConstEdge endCs tb.params.toList args.toList (lookupConsts constMap tgt)
+      | some tb => checkConstEdge endCs tb.params.toList args.toList (facts tgt)
       | none => false) &&
     checkJtTerm get endCs dParams b.id b.term b'.term
 
@@ -2571,13 +2588,17 @@ def checkJumpThreadStepWith (get : BlockId → Option Block) (f f' : Func)
     constant invariant `constMap` and dispatch-parameter list `dParams`. -/
 def checkJumpThreadStep (f f' : Func)
     (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) : Bool :=
-  checkJumpThreadStepWith (blockTable f.blocks.toList).get f f' constMap dParams
+  let facts := constTable constMap
+  checkJumpThreadStepWith (blockTable f.blocks.toList).get (fun i => (facts.get i).getD [])
+    f f' dParams
 
 theorem checkJumpThreadStep_eq (f f' : Func)
     (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) :
     checkJumpThreadStep f f' constMap dParams =
-      checkJumpThreadStepWith (findBlock? f.blocks.toList) f f' constMap dParams := by
-  rw [checkJumpThreadStep, funext (blockTable_get f.blocks.toList)]
+      checkJumpThreadStepWith (findBlock? f.blocks.toList) (lookupConsts constMap) f f' dParams := by
+  unfold checkJumpThreadStep
+  dsimp only
+  rw [funext (blockTable_get f.blocks.toList), funext (constTable_get constMap)]
 
 private theorem constsHas_sound (cs : List (VReg × UInt64)) (st : IRState) (r : VReg) (v : UInt64)
     (hSat : StSatisfiesConsts cs st) (hHas : constsHas cs r v = true) :
@@ -3906,6 +3927,50 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
         (hSat0 _) h
 
 
+/-- Producer only. Of the facts `full`, those that a threaded edge needs: the constant that such an edge
+passes to a dispatch block, and backwards what gives a needed fact of a block at the ends of the blocks
+before it. The rest is inductive without use, and the check compares every fact of a target with every
+fact of its source. -/
+private def neededConsts (f : Func) (full : Std.HashMap BlockId (List (VReg × UInt64))) :
+    List (BlockId × List (VReg × UInt64)) := Id.run do
+  let blocks : Std.HashMap BlockId Block := f.blocks.foldl (fun m b => m.insertIfNew b.id b) {}
+  let known : Std.HashMap BlockId (Std.HashSet (VReg × UInt64)) :=
+    full.fold (fun m i cs => m.insert i (Std.HashSet.ofList cs)) {}
+  -- per block, once: the facts its statements set, and those its own dispatch edges need at its end
+  let local_ := f.blocks.map fun b =>
+    let endCs := stepConstsStmts (full.getD b.id []) b.stmts.toList
+    let gen : Std.HashSet (VReg × UInt64) := b.stmts.foldl (init := {}) fun s stmt =>
+      match stmt with
+      | .constImm d v => s.insert (d, v)
+      | _ => s
+    let seeds := b.term.edges.filterMap fun (tgt, args) =>
+      match blocks.get? tgt, args.toList with
+      | some tb, [a] => if (isDispatchBlock tb).isSome then endCs.find? (·.1 == a) else none
+      | _, _ => none
+    (b, gen, seeds.toArray)
+  let mut need : Std.HashMap BlockId (Std.HashSet (VReg × UInt64)) := {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for (b, gen, seeds) in local_.reverse do
+      let mut atEnd := seeds
+      for (tgt, args) in b.term.edges do
+        if let some tb := blocks.get? tgt then
+          let pairs := tb.params.toList.zip args.toList
+          for (r, v) in need.getD tgt {} do
+            match pairs.find? (·.1 == r) with
+            | some (_, a) => atEnd := atEnd.push (a, v)
+            | none => atEnd := atEnd.push (r, v)
+      let old := need.getD b.id {}
+      let new := atEnd.foldl (init := old) fun s p =>
+        if !gen.contains p && (known.getD b.id {}).contains p then s.insert p else s
+      if new.size != old.size then
+        need := need.insert b.id new
+        changed := true
+  return f.blocks.toList.filterMap fun b =>
+    let kept := (full.getD b.id []).filter (need.getD b.id {}).contains
+    if kept.isEmpty then none else some (b.id, kept)
+
 /-- Untrusted certificate producer for `checkJumpThreadStep`: computes the fixed-point
     per-block constant map (starting empty at block 0 and intersecting incoming edges) and
     the dispatch-block parameter list. -/
@@ -4004,9 +4069,9 @@ def computeJumpThreadCert (f : Func) :
                   inMap := inMap.insert tgt (some joined)
                   changed := true
     if !changed then break
-  let constMap : List (BlockId × List (VReg × UInt64)) :=
-    f.blocks.toList.map fun b => (b.id, (inMap.getD b.id none).getD [])
-  return (constMap, dParams.toList)
+  let full : Std.HashMap BlockId (List (VReg × UInt64)) :=
+    f.blocks.foldl (fun m b => m.insert b.id ((inMap.getD b.id none).getD [])) {}
+  return (neededConsts f full, dParams.toList)
 
 end LeanSVM.Compiler.OptimizeProofs
 

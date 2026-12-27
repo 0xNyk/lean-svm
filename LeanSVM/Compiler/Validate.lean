@@ -134,7 +134,7 @@ so that the first block of a number stays, as in `findBlock?`. -/
 def blockTable (blocks : List Block) : OptimizeProofs.NatTrie Block :=
   blocks.foldr (fun b t => t.insert b (b.id + 1) b.id) .leaf
 
-private theorem get_insert {α : Type} (x : α) (fuel k : Nat) (t : OptimizeProofs.NatTrie α) (j : Nat)
+theorem get_insert {α : Type} (x : α) (fuel k : Nat) (t : OptimizeProofs.NatTrie α) (j : Nat)
     (hk : k < fuel) : (t.insert x fuel k).get j = if j = k then some x else t.get j := by
   induction fuel generalizing k t j with
   | zero => omega
