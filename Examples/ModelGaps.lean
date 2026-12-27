@@ -422,7 +422,7 @@ def copiedInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 0 input
 
 /-! ### #267: the account info lies in the account's own data
 
-A called program could write it there, so Solana refuses the call (`cpi.rs:917-922`). The model runs it. The compiler
+A called program could write it there, so Solana refuses the call (`cpi.rs:917-922`), and so does the model. The compiler
 refuses to produce `infoInData`, so `model_gaps.rs` runs a hand-written program (`scripts/emit_account_info.lean`). -/
 
 /-- Calls the callee on its account, with the account info on the stack or at the start of the account's data.
@@ -696,7 +696,6 @@ private def refused : HarnessTx := { own with cpiHandler := fun mem _ => (7, mem
 #guard !own.succeeds copiedInfoFirst
 
 #guard (ownTx (List.replicate 64 0)).succeeds infoOnStack
--- OPEN (#267): Solana refuses this one.
-#guard (ownTx (List.replicate 64 0)).succeeds infoInData
+#guard !(ownTx (List.replicate 64 0)).succeeds infoInData
 
 end Examples.ModelGaps

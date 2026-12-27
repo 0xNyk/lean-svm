@@ -500,7 +500,7 @@ fn account_info_program(place: &str, count: &str) -> Vec<u8> {
 }
 
 /// lean-svm#267: an account info may not lie in the input region, where a called program could write it. The model
-/// runs the call (`infoInData` in `Examples.ModelGaps`).
+/// refuses it too (`infoInData` in `Examples.ModelGaps`).
 #[test]
 fn an_account_info_in_account_data_is_refused() {
     let program = Address::new_from_array([9; 32]);

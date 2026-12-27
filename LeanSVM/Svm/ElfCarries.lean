@@ -88,69 +88,13 @@ structure ElfCarries (so : ByteArray) (entry : Ptr → SolanaM Unit) : Prop wher
     ElfInRow so dep c ds c' → InRow dep c ds c'
   ran : ∀ {op n} (d : Attempt entry op n) z, ElfRan so d.c d.metas d.sg d.ix d.pid d.cpi d.linked d.returns z →
     d.ok ∧ d.calls = z.finalHost.cpiCalls ∧ d.committed = commitIx d.c d.metas d.sg (machineSvmState z)
-  /-- A call that succeeds in the model succeeds on the bytes, if Solana's limit on account growth holds in the
-  model's end state (`lengthsOk_of_noCalls` for a call that makes none). -/
+  /-- A call that succeeds in the model succeeds on the bytes. -/
   goesThrough : ∀ {op n} (d : Attempt entry op n), d.ok → SeesOnlyTheCall d.cpi d.returns →
-    (∀ post, d.result = some post → LengthsOk d.c d.metas d.sg post) →
     ∃ z, ElfRan so d.c d.metas d.sg d.ix d.pid d.cpi d.linked d.returns z
   deployed : ∀ program cpi linked, DeployedBy (ElfCalleeRan so program) program cpi linked →
     Deployed program entry cpi linked
 
 /-! ## The proofs -/
-
-/-- The slot of an account that is not a repeat is serialized with the account's length. -/
-private theorem slot_dataLen (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) :
-    ∀ (ms : List TxAccMeta) (seen : List Pubkey) (i : Nat) (m : TxAccMeta) (spec : SerializedAccSpec),
-      ms[i]? = some m → (txAccSpecsAux c all signers seen ms)[i]? = some spec → spec.isDup = false →
-      spec.dataLen = UInt64.ofNat (c.acctOrEmpty m.key).data.size := by
-  intro ms
-  induction ms with
-  | nil =>
-    intro seen i m spec hm
-    cases hm
-  | cons head ms ih =>
-    intro seen i m spec hm hs first
-    cases i with
-    | succ i =>
-      rw [txAccSpecsAux, List.getElem?_cons_succ] at hs
-      exact ih _ i m spec hm hs first
-    | zero =>
-      cases hm
-      rw [txAccSpecsAux, List.getElem?_cons_zero] at hs
-      cases hs
-      split at first
-      · cases first
-      · next fresh => simp only
-
-/-- Without a call, what Solana accepts grew no account by more than it may. With calls it can
-(`ElfCarriesTest`). -/
-theorem lengthsOk_of_noCalls {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {data : ByteArray}
-    {program : Pubkey} {post : SvmState} (bounds : AgaveTxBounds c metas signers data) (none : post.cpiCalls = [])
-    (accepted : EndAccepted c metas signers program post) : LengthsOk c metas signers post := by
-  intro i m spec hm hs first
-  have listed : ((m, spec), i) ∈ (metas.zip (txAccSpecs c metas signers)).zipIdx :=
-    List.mem_zipIdx_iff_getElem?.mpr (List.getElem?_zip_eq_some.mpr ⟨hm, hs⟩)
-  have growth := (accepted _ listed first).2.1
-  rw [none] at growth
-  have shown : (CpiAccountSnapshot.of (readChainAcctFromSlot post m.key
-      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i) false)).data.length =
-      (post.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i + ABI.accDataLenOffset)).toNat := by
-    show (readByteArray post _ _).data.toList.length = _
-    rw [Array.length_toList]
-    exact Array.size_ofFn ..
-  have start : (CpiAccountSnapshot.of (c.acctOrEmpty m.key)).data.length = (c.acctOrEmpty m.key).data.size :=
-    Array.length_toList
-  have fits := bounds.2.1 m (List.mem_of_getElem? hm)
-  have serialized : spec.dataLen.toNat = (c.acctOrEmpty m.key).data.size := by
-    rw [slot_dataLen c metas signers metas [] i m spec hm hs first, UInt64.toNat_ofNat',
-      Nat.mod_eq_of_lt (by omega)]
-  have limit : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-  by_cases same : (post.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i + ABI.accDataLenOffset)).toNat =
-      (c.acctOrEmpty m.key).data.size
-  · omega
-  · have allowed := (growth (by rw [shown]; exact fun equal => same (equal.trans start))).2.1
-    rw [shown, start] at allowed
-    omega
 
 variable {so : ByteArray} {entry : Ptr → SolanaM Unit}
 
@@ -192,13 +136,12 @@ theorem elf_carries (same : CertifiedElf so entry) : ElfCarries so entry := by
     | cons d ds ih =>
       obtain ⟨⟨between, path⟩, made, rest⟩ := run
       exact ⟨⟨between, history dep is _ _ _ path⟩, stepped dep is d made, ih _ rest⟩
-  · intro op n d ok sees lengths
+  · intro op n d ok sees
     obtain ⟨post, run, accepted⟩ := ok
-    have fits := lengths post (d.result_of_run run accepted)
     have solana : SolanaFacts d.pid d.cpi d.linked d.returns d.c d.metas d.sg d.ix :=
       ⟨d.policy, d.unlinked, sees, d.fits⟩
-    obtain ⟨z, halts, rc, _, _, keep, holds⟩ := same.elf solana run
-    exact ⟨z, solana, halts, rc, keep fits, holds fits accepted⟩
+    obtain ⟨z, halts, rc, _, holds⟩ := same.elf solana run
+    exact ⟨z, solana, halts, rc, (holds accepted).1⟩
   · intro program cpi linked deployed
     refine ⟨deployed.1, fun mem inv mem' data accounts c₁ shown answered => ?_⟩
     obtain ⟨c₀, c', contents, clock, run, rest⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
@@ -206,6 +149,5 @@ theorem elf_carries (same : CertifiedElf so entry) : ElfCarries so entry := by
 
 end LeanSVM.Svm
 
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.lengthsOk_of_noCalls"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.deployed_eq_deployedBy"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_carries"

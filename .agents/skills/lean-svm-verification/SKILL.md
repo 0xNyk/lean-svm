@@ -139,7 +139,7 @@ covered"); `build --certify` only runs the checks. `LeanSVM.Svm.Chain.ChainRefin
 Promises carry over with no text per program: `LeanSVM.Svm.elf_carries` turns `CertifiedElf` into `ElfCarries`, which
 gives the Lean word from the same word over the bytes (`ElfReached`, `ElfStepped`, `ElfLater`, `ElfInRow`,
 `ElfStepWhere`, `ElfRan`, `DeployedBy` with `ElfCalleeRan`), and `goesThrough` for a call that succeeds in the model.
-`goesThrough` asks that account growth stays within 10240 bytes (`lengthsOk_of_noCalls` without calls). A sentence
+A sentence
 about the program's text (`ChecksInside`) or about a function inside it is not carried.
 
 ### 2.6 Keeping Certification Tractable (`--certify`)

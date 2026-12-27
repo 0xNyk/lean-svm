@@ -189,11 +189,8 @@ theorem call_ok : call.ok :=
 
 /-- **The call goes through on the bytes of the ELF.** -/
 theorem elf_runs : ∃ z, ElfRan cert.elfBytes call.c call.metas call.sg call.ix call.pid call.cpi call.linked
-    call.returns z := by
-  refine carries.goesThrough call call_ok defaultCpiHandler_sees_only_the_call fun post result => ?_
-  obtain ⟨run, accepted⟩ := call.of_result result
-  obtain ⟨_, _, done⟩ := run_eq run
-  exact lengthsOk_of_noCalls call.fits (by rw [done]; rfl) accepted
+    call.returns z :=
+  carries.goesThrough call call_ok defaultCpiHandler_sees_only_the_call
 
 /-- A deployment of the program at the address that `call` names. -/
 def deployment : Deployment :=

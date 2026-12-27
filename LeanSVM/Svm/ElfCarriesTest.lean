@@ -1,18 +1,13 @@
-import LeanSVM.Svm.ElfCarries
+import LeanSVM.Runtime
 import LeanSVM.Verify.WitnessAuto
 
 /-!
-# `EndAccepted` alone does not bound account growth (`lean-svm#173`)
-
-So `goesThrough` of `ElfCarries` asks for `LengthsOk`, and `lengthsOk_of_noCalls` only covers a run without calls.
+# A call whose account infos lie where a called program can write is refused (`lean-svm#267`)
 
 The program P calls Q with account A read-only and account B writable, and puts its array of account infos inside B's
-data, where Q can write. Q overwrites the length in A's info. The call hands A back 20000 bytes long, which nothing
-checks for a read-only account. P then writes the same number into A's own length, and `EndAccepted` compares with what
-the call handed back. A started empty, so it grew by more than 10240 bytes.
-
-Solana refuses such a call, because the array of infos lies in the input region (`svm-runner/tests/model_gaps.rs`).
-The model does not yet (`lean-svm#267`).
+data, where Q can write. Q would overwrite the length in A's info, and the call would hand A back 20000 bytes long,
+which nothing checks for a read-only account: the model would accept an account that grew by more than 10240 bytes.
+The model refuses the call, as Solana does.
 -/
 
 set_option autoImplicit false
@@ -33,9 +28,8 @@ private def metas : List TxAccMeta := [{ key := ka, isWritable := true }, { key 
 private def put (mem : UInt64 → UInt8) (p v : UInt64) : UInt64 → UInt8 :=
   fun a => if a - p < 8 then ((v >>> ((a - p) * 8)) &&& 0xff).toUInt8 else mem a
 
-/-- What the call hands back as A's length, whether Solana's checks as `EndAccepted` has them pass, and A's
-length at the end. -/
-def run : Option (List (List Nat) × Bool × UInt64) :=
+/-- Whether the call is refused. -/
+def refused : Bool :=
   let specs := txAccSpecs chain metas []
   let a := accPtr ACC_MEM_LO specs 0
   let b := accPtr ACC_MEM_LO specs 1
@@ -57,13 +51,9 @@ def run : Option (List (List Nat) × Bool × UInt64) :=
   let m := info m (infos + 56) b 200 0x100
   let callee : VerifyCpiHandler := fun mem _ => (0, put mem (infos + 16) 20000)
   match sysInvokeSignedC ix infos 2 0 0 { start with mem := m, cpiHandler := callee } with
-  | .err _ _ => none
-  | .ok _ s =>
-    -- the program then writes the same length into A's slot
-    let post := { s with mem := put s.mem (a + 80) 20000 }
-    let lens := post.cpiCalls.map fun c => c.returned.map (·.data.length)
-    some (lens, decide (EndAccepted chain metas [] P post), post.readU64 (a + 80))
+  | .err _ _ => true
+  | .ok _ _ => false
 
-#guard run == some ([[20000, 200]], true, 20000)
+#guard refused
 
 end LeanSVM.Svm.ElfCarriesTest

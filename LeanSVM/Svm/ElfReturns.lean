@@ -1,4 +1,4 @@
-import LeanSVM.Svm.ElfStepProof
+import LeanSVM.Svm.ElfStep
 import LeanSVM.Compiler.LowerSyscallFraming
 import LeanSVM.Verify.HandlerCpiWriteback
 

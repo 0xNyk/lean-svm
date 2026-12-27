@@ -39,7 +39,7 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Syscalls (logs, sysvars, hashes, return data) do what the model says | [`Runtime.lean`](LeanSVM/Runtime.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean) |
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
 | SPL Token and the System program call no further program that writes accounts of others | `SolanaFacts` in `ElfStep.lean`, `PinnedUnlinked` |
-| The runtime's checks at the end of an instruction (lengths, owners) pass | `LengthsOk` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
+| The runtime's checks at the end of an instruction (lengths, owners) pass | `accepted` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
 | A transaction has at most 255 accounts and fits the input | `AgaveTxBounds` in [`Verify/CommitLift.lean`](LeanSVM/Verify/CommitLift.lean) |
 | Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
 | A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
@@ -74,11 +74,6 @@ Where the model differs from the chain:
   account info that is not among the metas and says a length more than 10240 bytes over the recorded one; a called
   program that adds lamports to a program account passed writable. The DSL makes none of these calls
   (`lean-svm#267`).
-
-- A program that puts its account infos inside account data lets the called program rewrite the length that an info
-  of a read-only account hands back. The model then accepts an account that grew by more than 10240 bytes
-  (`ElfCarriesTest`). Solana refuses such a call, because the array of infos lies in the input region
-  (`svm-runner/tests/model_gaps.rs`); the model does not yet (`lean-svm#267`). So "it succeeds" needs `LengthsOk`.
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 
