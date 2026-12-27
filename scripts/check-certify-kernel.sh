@@ -108,6 +108,7 @@ passes "$loop" "$loop.loopsEntry" certifiedElf_so
 passes "$loop" "$loop.searchEntry" certifiedElf_so
 passes "$loop" "$loop.pairsEntry" certifiedElf_so
 passes "$loop" "$loop.seekEntry" certifiedElf_so
+passes "$loop" "$loop.manyWaysEntry" certifiedElf_so
 refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
 # Types of arguments and results, arithmetic, then loads, stores, `Bool` operations, logs and hashes.
 arith=LeanSVM.Verify.MeaningArithTest

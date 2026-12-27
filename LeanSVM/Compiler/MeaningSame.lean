@@ -2502,8 +2502,8 @@ structure Setting where
   /-- Whether the function calls itself. Then a block keeps what it is given of the function's arguments,
   and what is known about them: the hypothesis of the induction is about these. -/
   recursive : Bool
-  /-- Whether the context says of an argument that it is not `0`, which the proof of a block needs. -/
-  premised : Bool
+  /-- The arguments of which the context says that they are not `0`, which the proof of a block needs. -/
+  premises : FVarIdSet
 
 /-- The arguments of `f` with variables for those that are not `kept`, given to `k` with the variables. -/
 partial def generalized (kept : Expr → Bool) (f : Expr) (args : Array Expr)
@@ -2531,7 +2531,9 @@ partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := withCurrHeartbeat
     return
   let e := t.appArg!
   let ofOuter (x : Expr) : Bool := !x.hasAnyFVar fun v => !s.outer.contains v
-  let kept (x : Expr) : Bool := if s.recursive || s.premised then ofOuter x else !x.hasFVar
+  -- Only what something is known about stays: every other argument that stays makes one statement per value.
+  let kept (x : Expr) : Bool :=
+    if s.recursive then ofOuter x else !x.hasFVar || x.isFVar && s.premises.contains x.fvarId!
   let mut known : Array (Expr × Expr) := #[]
   if s.recursive then
     for d in ← getLCtx do
@@ -2569,8 +2571,10 @@ elab_rules : tactic
     let outer ← g.withContext getLCtx
     let recursive := (outer.findFromUserName? `ih).isSome
     replaceMainGoal []
-    let premised := outer.any fun d => d.type.isAppOfArity ``Ne 3
-    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive, premised }
+    let premises := outer.foldl (init := {}) fun out d => Id.run do
+      unless d.type.isAppOfArity ``Ne 3 && (d.type.getArg! 1).isFVar do return out
+      return out.insert (d.type.getArg! 1).fvarId!
+    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive, premises }
     discard <| (Blocks.prove setting g).run #[]
 
 end Compare

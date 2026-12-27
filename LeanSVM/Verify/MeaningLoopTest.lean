@@ -196,4 +196,30 @@ def seekZeroEntry (input : Ptr) : SolanaM Unit := do
   let at_ ← seek input 5 0 0 n
   storeU64 input 16 at_
 
+/-- Many branches in a row, then a failure with a code it takes. Each branch gives the next block another value, so
+a statement about one block that kept the values would be made once for every way there. -/
+@[noinline] def manyWays (input : Ptr) (missing x : UInt64) : SolanaM UInt64 := do
+  let a := x
+  let a := if a < 1 then a + 2 else a ^^^ 3
+  let a := if a < 2 then a + 3 else a ^^^ 4
+  let a := if a < 3 then a + 4 else a ^^^ 5
+  let a := if a < 4 then a + 5 else a ^^^ 6
+  let a := if a < 5 then a + 6 else a ^^^ 7
+  let a := if a < 6 then a + 7 else a ^^^ 8
+  let a := if a < 7 then a + 8 else a ^^^ 9
+  let a := if a < 8 then a + 9 else a ^^^ 10
+  let a := if a < 9 then a + 10 else a ^^^ 11
+  let a := if a < 10 then a + 11 else a ^^^ 12
+  let a := if a < 11 then a + 12 else a ^^^ 13
+  let a := if a < 12 then a + 13 else a ^^^ 14
+  let a := if a < 13 then a + 14 else a ^^^ 15
+  let a := if a < 14 then a + 15 else a ^^^ 16
+  if (← loadU64 input) == a then return a
+  SolanaM.fail missing
+
+def manyWaysEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let at_ ← manyWays input 7 n
+  storeU64 input 16 at_
+
 end LeanSVM.Verify.MeaningLoopTest
