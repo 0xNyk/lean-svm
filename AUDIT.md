@@ -44,7 +44,6 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
 | A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
 | Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
-| The program's address keeps running these bytes | `ElfStep` |
 
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
 features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
@@ -76,6 +75,10 @@ Where the model differs from the chain:
   program that adds lamports to a program account passed writable. The DSL makes none of these calls
   (`lean-svm#267`).
 
+- A program that puts its account infos inside account data lets the called program rewrite the length that an info
+  of a read-only account hands back. The model then accepts an account that grew by more than 10240 bytes
+  (`ElfCarriesTest`), which Solana should refuse (from reading, not run). So "it succeeds" needs `LengthsOk`.
+
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 
 ## Not covered
@@ -95,7 +98,7 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
   `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
-- Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
+- Compute units, the size of the transaction, and whether the deployed bytes are these bytes and stay so (compare them, below).
 - A program that overwrites the owner, lamports or data of a program account in its own input before a call and
   restores them afterwards: Solana shows the called program the original bytes, the model the overwritten ones
   (`lean-svm#267`).

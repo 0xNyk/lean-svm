@@ -164,10 +164,12 @@ private def chain : Chain :=
 
 private def metas : List TxAccMeta := [{ key := Pubkey.zero, isWritable := true }]
 
+private def programId : Pubkey := ⟨1, 0, 0, 0⟩
+
 /-- One instruction on one writable account of 16 bytes. -/
 def call : Attempt helperCertFixtureEntry 0 1 where
   c := chain
-  pid := Pubkey.zero
+  pid := programId
   sg := []
   ix := ByteArray.mk #[0]
   metas := metas
@@ -193,19 +195,44 @@ theorem elf_runs : ∃ z, ElfRan cert.elfBytes call.c call.metas call.sg call.ix
   obtain ⟨_, _, done⟩ := run_eq run
   exact lengthsOk_of_noCalls call.fits (by rw [done]; rfl) accepted
 
+/-- A deployment of the program at the address that `call` names. -/
+def deployment : Deployment :=
+  .anyone programId helperCertFixtureEntry (fun _ => False) (fun _ => False)
+
+/-- `call` is made on a chain that the bytes can be in, and is a step there: the promises above speak of it. -/
+theorem elf_reached_and_steps : ElfReached cert.elfBytes deployment call.c ∧
+    ∃ calls c', ElfStep cert.elfBytes deployment call.c (.ours call.metas call.sg call.ix calls) c' := by
+  have new : StartsNew programId chain := by
+    refine ⟨fun k => ?_, fun k a found => ?_⟩
+    · have owner : (chain.acctOrEmpty k).owner = Pubkey.zero := by
+        by_cases same : k = Pubkey.zero
+        · simp [Chain.acctOrEmpty, chain, account, same]
+        · simp [Chain.acctOrEmpty, chain, same]
+      rw [owner]
+      decide
+    · change (if k = Pubkey.zero then some account else none) = some a at found
+      split at found
+      · cases found
+        decide
+      · cases found
+  obtain ⟨z, ran⟩ := elf_runs
+  exact ⟨⟨(show programId ≠ systemProgId by decide), chain, [], new, .nil _⟩, _, _,
+    ElfStep.ours (fun k listed => nomatch listed) ran⟩
+
 /-! ## All of it, about the bytes -/
 
 /-- For the ELF `cert.elfBytes`, whose SHA-256 is the one in the certificate: it is certified for the program, the
-promises hold of it, and the call goes through. -/
+promises hold of it, and the call goes through on a chain that the ELF can be in. -/
 theorem bytes_addsTen :
     CertificateSHA256Chunks.sha256Hex cert.elfBytes = cert.expectedSha256Hex ∧
       CertifiedElf cert.elfBytes helperCertFixtureEntry ∧
       (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry → AddsTen (ElfStep cert.elfBytes d)) ∧
       (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry →
         StillAddsTen (ElfReached cert.elfBytes d) (ElfStep cert.elfBytes d)) ∧
-      ∃ z, ElfRan cert.elfBytes call.c call.metas call.sg call.ix call.pid call.cpi call.linked call.returns z :=
+      ElfReached cert.elfBytes deployment call.c ∧
+      ∃ calls c', ElfStep cert.elfBytes deployment call.c (.ours call.metas call.sg call.ix calls) c' :=
   ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, certified, elf_addsTen, elf_stillAddsTen,
-    elf_runs⟩
+    elf_reached_and_steps⟩
 
 end LeanSVM.Svm.ElfStepExample
 

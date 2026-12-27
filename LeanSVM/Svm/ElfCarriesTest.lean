@@ -2,14 +2,15 @@ import LeanSVM.Svm.ElfCarries
 import LeanSVM.Verify.WitnessAuto
 
 /-!
-# `EndAccepted` alone does not bound account growth (`lean-svm#267`)
+# `EndAccepted` alone does not bound account growth (`lean-svm#173`)
 
 So `goesThrough` of `ElfCarries` asks for `LengthsOk`, and `lengthsOk_of_noCalls` only covers a run without calls.
 
 The program P calls Q with account A read-only and account B writable, and puts its array of account infos inside B's
 data, where Q can write. Q overwrites the length in A's info. The call hands A back 20000 bytes long, which nothing
 checks for a read-only account. P then writes the same number into A's own length, and `EndAccepted` compares with what
-the call handed back. A started empty, so Solana would refuse: it grew by more than 10240 bytes.
+the call handed back. A started empty, so it grew by more than 10240 bytes, and by its rules Solana should refuse
+(from reading, not run on Solana).
 -/
 
 set_option autoImplicit false

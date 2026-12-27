@@ -207,4 +207,5 @@ theorem elf_carries (same : CertifiedElf so entry) : ElfCarries so entry := by
 end LeanSVM.Svm
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.lengthsOk_of_noCalls"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.deployed_eq_deployedBy"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_carries"
