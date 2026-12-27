@@ -74,6 +74,23 @@ def guarded : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
 
 example : guarded.toUpdateN.Bounded := by dsl_bounded guarded
 
+/-- A read of a trailing account found by its key, inside a `shared` check of account 0. -/
+def lookup : Query Unit 0 Unit := do
+  let flag ← Query.byte () 32
+  Query.branch (flag != 0)
+    (Query.findTrailing (.field () 0) 1 2 { owner := .program, minSize := 48 } do
+      let _ ← Query.word none 40
+      Query.pure ())
+    (Query.pure ())
+
+def trailing : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with read := do
+      Query.shared 0 lookup (fun a pid first count => lookup.run ⟨fun _ => a, ⟨0, 0⟩, pid, ⟨first, count⟩⟩)
+        (fun _ _ _ _ => rfl)
+      Query.word 0 0 }
+
+example : trailing.toUpdateN.Bounded := by dsl_bounded trailing
+
 example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two

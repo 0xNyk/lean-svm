@@ -235,6 +235,13 @@ instance : Monad (Query ι l) where
       · exact no.valid h
       exact yes.valid h, fun p => (yes.onlyReads p).ite (no.onlyReads p)⟩
 
+/-- The reads of a `branch`: those of the side taken. -/
+theorem branch_bounded {b : Bool} {yes no : Query ι l α} {x : Inputs ι} (taken : b = true → yes.bounded x)
+    (other : b = false → no.bounded x) : (branch b yes no).bounded x := by
+  cases b
+  · exact other rfl
+  · exact taken rfl
+
 @[inline] def check (b : Bool) (err : UInt64) : Query ι l Unit :=
   ⟨fun _ => SolanaM.require b err, fun _ => if b then .ok () else .error err, fun _ => True, fun _ _ => by
     cases b

@@ -359,6 +359,15 @@ As with `withTrailing`, a declared account is never found here: compare with the
     (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
   withTrailing key missing dupErr (spec.check none >>= fun _ => q)
 
+/-- The reads of `findTrailing`: the key, then the check of the account found, then `q`, which knows that the account
+passed the check. -/
+theorem findTrailing_bounded {key : Key ι} {missing dupErr : UInt64}
+    {spec : VerifiedHandler.AccountSpec (Option ι)} {q : Query (Option ι) l α} {x : Inputs ι}
+    (fit : key.fits x) (formed : spec.WellFormed) (rest : ∀ e, spec.Sat (x.extend e) none → q.bounded (x.extend e)) :
+    (findTrailing key missing dupErr spec q).bounded x :=
+  ⟨fit, fun e _ => ⟨VerifiedHandler.AccountSpec.check_bounded none spec formed _, fun _ checked =>
+    rest e ((VerifiedHandler.AccountSpec.check_eval_ok_iff none spec _).mp checked)⟩⟩
+
 /-! ### By owner and one field -/
 
 /-- Whether the account at `acc` belongs to `owner`, has at least `minSize` bytes, and holds the 32 bytes at `value`

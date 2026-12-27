@@ -5,6 +5,8 @@ import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.DslWritesExt
 import LeanSVM.Verify.DslIxSysvar
+import LeanSVM.Verify.QueryShared
+import LeanSVM.Verify.QueryTrailing
 
 /-!
 # Short proofs about DSL handlers
@@ -74,6 +76,59 @@ partial def splitGuards (goal : MVarId) (fuel : Nat) : MetaM (List MVarId) := go
 
 open Lean Elab Tactic in
 elab "dsl_split_guards" : tactic => do replaceMainGoal (← splitGuards (← getMainGoal) 8)
+
+open Lean Elab Tactic in
+/-- Fails unless the goal reads a trailing account. -/
+elab "dsl_reads_trailing" : tactic => do
+  unless (← instantiateMVars (← (← getMainGoal).getType)).getUsedConstants.contains ``Query.findTrailing do
+    throwError "no trailing account is read"
+
+open Lean Meta Elab Tactic in
+/-- The goal about the reads of `shared` becomes the goal about its `spec`. They are equal by definition; rewriting does
+not work, because the spec may be unfolded already and the proof that the compiled copy runs it still names it. -/
+elab "dsl_open_shared" : tactic => do
+  let goal ← getMainGoal
+  goal.withContext do
+  let type ← instantiateMVars (← goal.getType)
+  unless type.isAppOf ``Query.bounded do throwError "not the reads of a query"
+  let args := type.getAppArgs
+  let query := args[args.size - 2]!
+  unless query.isAppOf ``Query.shared do throwError "not the reads of a shared check"
+  let parts := query.getAppArgs
+  let only ← mkAppM ``Query.onlyInputs #[args.back!, parts[parts.size - 4]!]
+  let target ← mkAppM ``Query.bounded #[parts[parts.size - 3]!, only]
+  replaceMainGoal [← goal.replaceTargetDefEq target]
+
+open Lean Meta Elab Tactic in
+/-- One read of a trailing account that passed its check: inside the size that the check guarantees. It looks at the
+read's account first, so that it costs nothing on any other goal. -/
+elab "dsl_trailing_read" : tactic => do
+  let goal ← getMainGoal
+  goal.withContext do
+  let type ← instantiateMVars (← goal.getType)
+  unless type.isAppOf ``Query.bounded do throwError "not the reads of a query"
+  let query := type.getAppArgs[type.getAppNumArgs - 2]!
+  unless query.isAppOf ``Query.byte || query.isAppOf ``Query.word || query.isAppOf ``Query.tag do
+    throwError "not a read of a field"
+  unless query.getAppArgs.any (·.isAppOf ``Option.none) do throwError "not a trailing account"
+  let fits ← whnfHeadPred type fun e => return !e.isAppOf ``Query.Fits
+  replaceMainGoal [← goal.replaceTargetDefEq fits]
+  evalTactic (← `(tactic|
+    refine LeanSVM.Verify.VerifiedHandler.AccountSpec.Sat.fits (by assumption) (by decide) (by
+      first
+      | decide
+      | (dsl_delta_own; repeat' split
+         all_goals decide))))
+
+/-- Take the reads apart as far as the trailing accounts that are looked for, so that what follows knows that each
+account found passed its check. -/
+scoped macro "dsl_trailing" : tactic =>
+  `(tactic| (
+    repeat' first
+      | with_reducible refine LeanSVM.Verify.Query.findTrailing_bounded ?_ (by decide) (fun _ _ => ?_)
+      | with_reducible refine LeanSVM.Verify.Query.branch_bounded (fun _ => ?_) (fun _ => ?_)
+      | with_reducible refine LeanSVM.Verify.Query.bounded_bind.mpr ⟨?_, fun _ _ => ?_⟩
+      | dsl_open_shared))
 
 /-- Membership in a literal list, with an unknown part of the element. -/
 scoped macro "dsl_mem" : tactic =>
@@ -210,6 +265,17 @@ scoped macro_rules
     case wf => dsl_each decide
     case read =>
       first
+      | ((try dsimp only [$h:ident]
+          dsl_unfold_queries)
+         dsl_reads_trailing
+         dsl_trailing
+         all_goals try exact True.intro
+         all_goals try dsl_trailing_read
+         all_goals try svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
+         all_goals first
+           | exact LeanSVM.Verify.Query.requireLamports_bounded _ _ _
+           | dsl_in_spec $(Lean.mkIdent `sat)
+           | (dsl_split_guards <;> (simp_all <;> decide)))
       | (svm_query_bounds [$h]
          all_goals first
            | dsl_in_spec $(Lean.mkIdent `sat)
