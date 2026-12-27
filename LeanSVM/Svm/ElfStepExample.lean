@@ -1,5 +1,7 @@
 import LeanSVM.Svm.ElfStepBridge
-import LeanSVM.Svm.FrontendDischargeTest
+import LeanSVM.Svm.CertDumpHelperTest
+import LeanSVM.Compiler.CertKernel
+import LeanSVM.Compiler.MeaningTcb
 import LeanSVM.Verify.ChainLiveness
 
 /-!
@@ -105,9 +107,15 @@ theorem addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntr
 
 abbrev cert := CertDumpHelperTest.fullCert
 
+namespace Source
+noncomputable section
+svm_read_back helperCertFixtureEntry
+end
+end Source
+
 private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertFixtureEntry :=
-  FrontendDischarge.namedFrontendTcb_of_safeEntry (c := cert) SourceSimExecChainTest.helperFixture_safe rfl
-    FrontendDischargeTest.helperFixture_neverErr0
+  Meaning.namedFrontendTcb_of_correspondence (c := cert)
+    (Source.meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq)) Source.neverErr0
 
 theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
   certifiedElf_of_noRodata cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)

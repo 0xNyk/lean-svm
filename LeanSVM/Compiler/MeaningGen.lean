@@ -1801,7 +1801,7 @@ def renderEach (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Si
   let closing ← if read.length == out.length then closingText m entry done.st decls else pure ""
   return (out, tableText m decls ++ String.join (sounds.map (·.marked)) ++ closing)
 
-/-- The declarations that replace `svm_safe_exec`: `meaningCorrespondence` states that the lowered
+/-- The declarations about the source: `meaningCorrespondence` states that the lowered
 program `monoProg` computes what `entry` does. `sig` gives what each function of the program
 is in the source. -/
 def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
