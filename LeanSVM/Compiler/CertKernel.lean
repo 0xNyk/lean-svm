@@ -340,8 +340,8 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     (s!"{modName}_side{k}",
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
-  -- The theorems about the whole program are the dearest, so their modules are compiled first.
-  let beside := sideMods ++ chunkMods
+  -- The chunk modules are the longest, so they are started first and the others fill in behind them.
+  let beside := chunkMods ++ sideMods
   let final := imports ++ "".intercalate (beside.map fun (m, _) => s!"import {m}\n") ++
     s!"import {modName}_base\n" ++ parts.header ++ tail
   return ({ base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
