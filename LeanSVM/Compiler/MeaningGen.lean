@@ -874,38 +874,68 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let (_, _) ← blockAt n parent (path ++ [1]) inner jb
     modify fun s => { s with premise := st.premise }
     modify fun s => { s with decls := s.decls ++ later }
-    let fact ← joinFact env jname j
+    -- The fact about the join is a theorem of its own, over what the join reads from around it. In the proof of the
+    -- block it would be elaborated under all the facts about the joins before it, hundreds in a long function.
+    let mut params := ""
+    let mut args := ""
+    let mut hyps := ""
+    let mut proofs := ""
+    let mut around : Env := []
+    for v in i.reads.filter (!ps.contains ·) do
+      let b ← bound env v
+      let x := b.value.abstract s!"v{v}"
+      params := params ++ String.join (x.vars.map (s!" {·.1}"))
+      args := args ++ String.join (b.value.leaves.map (s!" {·}"))
+      proofs := proofs ++ String.join (b.value.facts.map (s!" {·}")) ++ s!" {b.proof}"
+      hyps := hyps ++ x.factBinders ++ s!"\n    (h{v} : {lib}look l {v} = some ({x.held}))"
+      around := (v, ⟨x, s!"h{v}"⟩) :: around
+    let statement ← joinFact around s!"(({j}, g{j}) :: J)" j
     let named := kinds.flatMap fun k => k.vars.flatMap (·.2) ++ k.facts
     let intro := " ".intercalate (named ++ ["mc"] ++ (if needs.isSome then ["hg"] else []))
     let taken := i.reads.map fun v => match ps.idxOf? v with
       | some k => kinds[k]?.getD .erased
-      | none => ((env.lookup v).map (·.value)).getD .erased
+      | none => ((around.lookup v).map (·.value)).getD .erased
     let values := taken.flatMap Value.leaves
     let inside := calls (known (← get).own) jb
-    let known' := (← get).own
+    let st ← get
+    let known' := st.own
     let jumpsGuarded ← (jumps jb).anyM fun k => return (← joinOf' k).needs.isSome
     let selfInside := inside.any fun f => known'.any fun o => o.name == f && o.self
     let guardArg := if premise.isSome && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
+    for f in inside do
+      hyps := s!"\n    ({hypName known' f} : {fact known' (fun i => s!"v{st.params[i]?.getD 0}") f})" ++ hyps
+    for k in jumps jb do
+      hyps := hyps ++ s!"\n    (hj{k} : {← joinFact around "J" k})"
     let outer := (jumps jb).map fun k => s!" hj{k}"
     -- Where the variable of a parameter or of `env` stands is known: `simp` would try everything in the context.
     let looks := String.join <| ← (i.reads.zip taken).mapM fun (v, x) => do
-      let look ← if ps.contains v then pure "_root_.rfl" else pure (← bound env v).proof
+      let look ← if ps.contains v then pure "_root_.rfl" else pure (← bound around v).proof
       pure (String.join (x.facts.map (s!" {·}")) ++ s!" ({look})")
     let shift := (jumps b).filter (· != j) |>.map fun k =>
       s!"replace hj{k} := {lib}join_cons (g := g{j}) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
+    -- A fact that nothing after this join point needs is dropped: what stays in the context costs at every step.
+    let dead := (jumps jb).filter fun k => !(jumps b).contains k
+    let drop := s!"clear hg{j}" :: (if dead.isEmpty then [] else
+      [s!"clear {" ".intercalate (dead.map (s!"hj{·}"))}"])
     modify fun s => { s with joins := s.joins.filter (·.1 != j) }
     let error := if i.call.isNone then "" else
       s!",\n      fun {" ".intercalate ((ps.drop 1).map fun _ => "_")} _ _ => " ++
-        s!"by\n        rw [hg{j}]\n        exact {lib}join_error _root_.rfl _root_.rfl (by decide)"
+        s!"by\n        rw [hg{j}, hc]\n        exact {lib}join_error _root_.rfl _root_.rfl (by decide)"
+    let lemma :=
+      s!"theorem {name}_join (call : {lib}Calls){params} \{l : {lib}Vars} \{J : {lib}Jps}\n" ++
+      s!"    \{jb : _root_.LeanSVM.Compiler.LowerSource.MonoCode} (g{j}) (hg{j} : g{j} = {lib}joinOf monoProg monoRodata call l {ps} jb J)\n" ++
+      s!"    (hc : jb = {name}Code){hyps} :\n    {statement} :=\n" ++
+      s!"  ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
+      s!"    rw [hg{j}]\n" ++
+      -- The unifier does not look through the join by itself.
+      s!"    unfold {lib}joinOf\n    simp only [{lib}bindL]\n" ++
+      s!"    refine {lib}join_code (code' := {name}Code) hc ?_\n" ++
+      s!"    exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}{error}⟩\n\n"
+    modify fun s => { s with decls := s.decls.push ("", lemma) }
+    let callFacts := String.join (inside.map fun f => s!" {hypName known' f}")
     pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)",
-      s!"have hj{j} : {fact} :=\n    ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
-        s!"      rw [hg{j}]\n" ++
-        -- The unifier does not look through the join by itself.
-        s!"      unfold {lib}joinOf\n      simp only [{lib}bindL]\n" ++
-        s!"      refine {lib}join_code (code' := {name}Code) _root_.rfl ?_\n" ++
-        s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}{error}⟩"]
-      ++ shift ++ p)
+      s!"have hj{j} := {name}_join call{args} g{j} hg{j} _root_.rfl{callFacts}{proofs}{String.join outer}"] ++ drop ++ shift ++ p)
   | .jmp j args => do
     let (t, list, taken, guard) ← jump env j args
     let i ← joinOf' j
