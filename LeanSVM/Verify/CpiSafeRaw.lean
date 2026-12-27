@@ -206,7 +206,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
           simpa [UInt64.add_sub_cancel] using this
         rw [yx] at ylen
         have checked := List.all_eq_true.1 valid info active
-        rw [Bool.and_eq_true, Bool.and_eq_true] at checked
+        rw [Bool.and_eq_true] at checked
         have rest := checked.2
         rw [allows] at rest
         simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at rest
@@ -270,7 +270,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
           · rename_i h
             simpa using h
         have checked := List.all_eq_true.1 valid info active
-        rw [Bool.and_eq_true, Bool.and_eq_true] at checked
+        rw [Bool.and_eq_true] at checked
         have rest := checked.2
         rw [allows] at rest
         simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at rest
@@ -424,7 +424,7 @@ private theorem call_keeps {accs : List AccountView} {a b c d e rc : UInt64} {s 
     | true =>
       refine .inl ?_
       have checked := List.all_eq_true.1 valid info active
-      rw [Bool.and_eq_true, Bool.and_eq_true] at checked
+      rw [Bool.and_eq_true] at checked
       have rest := checked.2
       rw [allows] at rest
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at rest
