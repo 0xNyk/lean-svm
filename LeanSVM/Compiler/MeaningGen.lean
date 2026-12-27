@@ -903,9 +903,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let selfInside := inside.any fun f => known'.any fun o => o.name == f && o.self
     let guardArg := if premise.isSome && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
-    -- In the order of `inside`: the arguments below are given in that order.
-    hyps := String.join (inside.map fun f =>
-      s!"\n    ({hypName known' f} : {fact known' (fun i => s!"v{st.params[i]?.getD 0}") f})") ++ hyps
+    -- What the block theorem of the join takes besides the values: one list for the binders of the join theorem and
+    -- for the arguments at its use. The condition of a loop comes from the jump if the join point has it as a premise.
+    let mut extra : List (String × String) := inside.map fun f =>
+      (hypName known' f, fact known' (fun i => s!"v{st.params[i]?.getD 0}") f)
+    if let some counter := premise then
+      if guardArg != "" && needs.isNone then
+        extra := extra ++ [("hg", ← premiseText (fun i => s!"v{st.params[i]?.getD 0}") (counter.map (s!"v{·}")))]
+    hyps := String.join (extra.map fun (x, type) => s!"\n    ({x} : {type})") ++ hyps
     for k in jumps jb do
       hyps := hyps ++ s!"\n    (hj{k} : {← joinFact around "J" k})"
     let outer := (jumps jb).map fun k => s!" hj{k}"
@@ -934,9 +939,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       s!"    refine {lib}join_code (code' := {name}Code) hc ?_\n" ++
       s!"    exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}{error}⟩\n\n"
     modify fun s => { s with decls := s.decls.push ("", lemma) }
-    let callFacts := String.join (inside.map fun f => s!" {hypName known' f}")
+    let extraArgs := String.join (extra.map fun (x, _) => s!" {x}")
     pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)",
-      s!"have hj{j} := {name}_join call{args} g{j} hg{j} _root_.rfl{callFacts}{proofs}{String.join outer}"] ++ drop ++ shift ++ p)
+      s!"have hj{j} := {name}_join call{args} g{j} hg{j} _root_.rfl{extraArgs}{proofs}{String.join outer}"] ++ drop ++ shift ++ p)
   | .jmp j args => do
     let (t, list, taken, guard) ← jump env j args
     let i ← joinOf' j
