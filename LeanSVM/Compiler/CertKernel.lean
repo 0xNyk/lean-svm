@@ -65,14 +65,6 @@ partial def userDefs (env : Environment) (entry : Name) : List Name :=
       | _ => go rest seen
   go [entry] []
 
-private def renderBytes (ba : ByteArray) : String :=
-  let rec chunks (fuel : Nat) (l : List String) (acc : List String) : List String :=
-    match fuel, l with
-    | 0, _ | _, [] => acc.reverse
-    | f + 1, _ => chunks f (l.drop 20) (("  " ++ ", ".intercalate (l.take 20)) :: acc)
-  let items := ba.data.toList.map fun b => toString b.toNat
-  "_root_.ByteArray.mk #[\n" ++ ",\n".intercalate (chunks (items.length + 1) items []) ++ "]"
-
 /-- `frontendSafe` for programs whose loads all read account memory. -/
 private def accountSafety (entry ds : String) (param : Nat) : String :=
   let c := "_root_.LeanSVM.Compiler."
@@ -129,7 +121,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     s!"  {c}FrontendDischarge.namedFrontendTcb_of_safeEntry (c := fullCert)\n" ++
     "    frontendSafe _root_.rfl neverErr0\n\n") ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
-  s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
+  CertDump.renderByteDefs "suppliedElf" so ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
   s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
   (if certified then

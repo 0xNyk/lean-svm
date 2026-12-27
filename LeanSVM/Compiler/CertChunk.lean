@@ -116,6 +116,19 @@ elab "kernel_rfl" : tactic => do
     | throwError "kernel_rfl: the goal is not an equation"
   goal.assign (← Lean.Meta.mkEqRefl lhs)
 
+/-- `byte_list% "7f45"` is the list `[127, 69] : List UInt8`, built as a term. A certificate writes the bytes
+    of the program with it: as many numerals are elaborated one by one, and a large program's run past a
+    declaration's time limit. -/
+elab "byte_list% " s:str : term => do
+  let u8 := Lean.mkConst ``UInt8
+  let digit (c : Char) : Nat := if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10
+  let rec bytes : List Char → List Nat
+    | a :: b :: rest => (digit a * 16 + digit b) :: bytes rest
+    | _ => []
+  return (bytes s.getString.toList).foldr (init := Lean.mkApp (Lean.mkConst ``List.nil [.zero]) u8) fun b acc =>
+    Lean.mkApp3 (Lean.mkConst ``List.cons [.zero]) u8
+      (Lean.mkApp (Lean.mkConst ``UInt8.ofNat) (Lean.mkRawNatLit b)) acc
+
 end LeanSVM.Compiler.CertChunk
 
 open Lean Elab Command in

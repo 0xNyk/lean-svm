@@ -611,6 +611,41 @@ private def renderByteArray (baseCol : Nat) (ba : ByteArray) : String :=
   let bytes := ba.data.toList.map fun b => toString b.toNat
   wrapLines baseCol 116 ("_root_.ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "]")
 
+/-- Bytes in one definition of `renderByteDefs`. -/
+private def bytePiece : Nat := 4096
+
+/-- `def name : ByteArray` with the bytes `ba`, in pieces `{name}_{i}` with their lengths `{name}Len_{i}`,
+    appended as a balanced tree so that nothing is deep. -/
+def renderByteDefs (name : String) (ba : ByteArray) : String :=
+  let bytes := ba.data.toList
+  let count := max 1 ((ba.size + bytePiece - 1) / bytePiece)
+  let hex (b : UInt8) : String :=
+    String.ofList [Nat.digitChar (b.toNat / 16), Nat.digitChar (b.toNat % 16)]
+  let pieces := (List.range count).map fun i =>
+    let xs := (bytes.drop (i * bytePiece)).take bytePiece
+    s!"def {name}_{i} : _root_.List _root_.UInt8 := byte_list% \"{String.join (xs.map hex)}\"\n" ++
+    s!"theorem {name}Len_{i} : {name}_{i}.length = {xs.length} := by decide +kernel\n"
+  let rec tree (fuel lo hi : Nat) : String :=
+    match fuel with
+    | 0 => s!"{name}_{lo}"
+    | f + 1 =>
+      if hi - lo ≤ 1 then s!"{name}_{lo}"
+      else
+        let mid := (lo + hi) / 2
+        s!"({tree f lo mid} ++ {tree f mid hi})"
+  "".intercalate pieces ++
+  s!"def {name} : _root_.ByteArray := _root_.ByteArray.mk {tree count 0 count}.toArray\n\n"
+
+/-- The proof that `name`, written by `renderByteDefs`, has `size` bytes: the lengths of the pieces are
+    added, and no byte is visited. -/
+private def renderByteSize (name : String) (ba : ByteArray) : String :=
+  let count := max 1 ((ba.size + bytePiece - 1) / bytePiece)
+  s!"  show (_root_.List.toArray _).size = {ba.size}\n" ++
+  if count == 1 then s!"  rw [_root_.List.size_toArray]\n  exact {name}Len_0\n"
+  else
+    let lens := ", ".intercalate ((List.range count).map fun i => s!"{name}Len_{i}")
+    s!"  simp only [_root_.List.size_toArray, _root_.List.length_append, {lens}]\n"
+
 private def renderMonoRodata (ro : LowerSemantics.MonoRodata) : String :=
   let items := ro.map fun (addr, ba) =>
     let bytes := ba.data.toList.map fun b => toString b.toNat
@@ -1208,7 +1243,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let toLength := "  have h : elfReplay.textChunk = textWitness := _root_.rfl\n  rw [h, textSize, textLen]\n"
   -- The bytes of the ELF as a literal, and what is evaluated on them.
   let elfDefs :=
-    "def elfBytes : _root_.ByteArray :=\n  " ++ renderByteArray 2 res.elfBytes ++ "\n\n" ++
+    renderByteDefs "elfBytes" res.elfBytes ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
@@ -1216,7 +1251,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
     "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by decide +kernel\n" ++
+    s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by\n" ++
+    renderByteSize "elfBytes" res.elfBytes ++
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n"
