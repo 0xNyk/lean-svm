@@ -55,6 +55,12 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
   /-- Each account is at most 10 KiB longer than the instruction was serialized with. -/
   recorded : ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
     info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
+  /-- An account passed writable is not a program: no program among the caller's accounts has its key. -/
+  written : ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
+    cpiNoProgramRecord mem inv.callerSlots info.keyPtr
+  /-- A program among the caller's accounts that has this key is this account itself, with the same lengths and
+  flags. -/
+  records : ∀ info ∈ inv.infos, cpiRecordsAgree mem inv.callerSlots info
 
 /-- The called program, behaving as `cpi`, given exactly this data and these accounts as they are in `c`, succeeds
 and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate.
@@ -418,7 +424,9 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     (apart : ∀ a ∈ inv.infos, ∀ b ∈ inv.infos, a.lamportsPtr ≠ b.lamportsPtr →
       a.lamportsPtr.toNat + 16 + a.dataLen.toNat + 72 ≤ b.lamportsPtr.toNat ∨
         b.lamportsPtr.toNat + 16 + b.dataLen.toNat + 72 ≤ a.lamportsPtr.toNat)
-    (clock : now.sysvars = inv.sysvars) (slotsAt : inv.callerSlots = w.callerSlots) :
+    (clock : now.sysvars = inv.sysvars) (slotsAt : inv.callerSlots = w.callerSlots)
+    (unwritten : ∀ e ∈ es, e.2.1 = true → cpiNoProgramRecord mem inv.callerSlots (AccountView.keyPtr (view e.1)))
+    (own : ∀ e ∈ es, ∀ r, cpiRecordsAgree mem inv.callerSlots (expectedCpiInfo w r (view e.1))) :
     Presents mem inv program data (es.map fun e => (key e.1, e.2)) now := by
   have member : ∀ info ∈ inv.infos, ∃ e ∈ es, ∃ r, info = expectedCpiInfo w r (view e.1) := by
     intro info inside
@@ -430,7 +438,16 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     rw [infos]
     refine expectedCpiInfosList_recorded q _ slotsAt fun a listed => ?_
     obtain ⟨e, among, rfl⟩ := List.mem_map.mp listed
-    exact caller e among⟩
+    exact caller e among, fun i a info declared found wants => by
+      rw [List.getElem?_map] at declared
+      obtain ⟨e, here, rfl⟩ := Option.map_eq_some_iff.mp declared
+      rw [infos] at found
+      obtain ⟨view_, r, at_, rfl⟩ := infos_at w _ _ i info found
+      rw [List.getElem?_map, here] at at_
+      obtain rfl := Option.some.inj at_
+      exact unwritten e (List.mem_of_getElem? here) wants, fun info inside => by
+      obtain ⟨e, among, r, rfl⟩ := member info inside
+      exact own e among r⟩
   · rw [metas, metas_shown, List.map_map, List.map_map, List.map_map]
     refine List.map_congr_left fun e among => ?_
     refine Prod.ext (keys e among) ?_
@@ -687,6 +704,38 @@ theorem presents_of_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxB
     · unfold cpiIsExecutableKey
       rw [look]
       simpa using ok
+  have ownAt : ∀ i, OwnRecord w (p.slot i) := fun i =>
+    (OwnRecord.of_bundle b (full i)).of_header wLens (above i).2 fun a from_ to_ _ => by
+      change (p.slot i).toNat ≤ a.toNat at from_
+      change a.toNat < (p.slot i).toNat + 88 at to_
+      exact (keep a (by have := (above i).1; omega)).trans (header i a ⟨from_, to_⟩).symm
+  have table : (call.inv u).callerSlots = w.callerSlots := by
+    simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens]
+  have keysSame : ∀ i, memReadBytes u.mem (AccountView.keyPtr (p.slot i)) 32 =
+      memReadBytes w.mem (AccountView.keyPtr (p.slot i)) 32 := fun i =>
+    SplTokenSpecs.keyBytes_of_above (above i).1 (small i) fun z far => wire.above z (by omega)
+  have unwritten : ∀ e ∈ es, e.2.1 = true →
+      cpiNoProgramRecord u.mem (call.inv u).callerSlots (AccountView.keyPtr (p.slot e.1)) := fun e inside wants => by
+    have windows : ∀ m ∈ toMetaEntries p es, CpiInvokeAuto.AccWindow m.1 := fun m listed => by
+      obtain ⟨e', -, rfl⟩ := List.mem_map.mp listed
+      have := (above e'.1).1
+      exact ⟨by
+        change STACK_MEM_HI.toNat ≤ (p.slot e'.1).toNat
+        omega, (above e'.1).2⟩
+    have passed : (p.slot e.1, (if e.2.1 then (1 : UInt8) else 0), (if e.2.2 then (1 : UInt8) else 0)) ∈
+        toMetaEntries p es := List.mem_map.mpr ⟨e, inside, rfl⟩
+    have plain := (wire.plain windows _ passed).resolve_left (by
+      change (if e.2.1 then (1 : UInt8) else 0) ≠ 0
+      rw [wants]
+      decide)
+    rw [table]
+    exact (ownAt e.1).noProgramRecord plain (keysSame e.1)
+  have agree : ∀ e ∈ es, ∀ r, cpiRecordsAgree u.mem (call.inv u).callerSlots (expectedCpiInfo w r (p.slot e.1)) :=
+    fun e _ r cs among program key => by
+      rw [table] at among
+      have mine := (ownAt e.1 cs among program (key.trans (keysSame e.1))).1
+      rw [mine]
+      rfl
   exact presented w u.mem (call.inv u) p.slot x.key (commitIx c ms sg s) es
     call.infosPtr (program := program) (data := data)
     (by
@@ -712,7 +761,7 @@ theorem presents_of_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxB
       rw [zero] at valid
       simp [nonzero] at valid)
     rights
-    inSlot slotsApart (wire.sysvars.trans clock).symm wire.origDataLens
+    inSlot slotsApart (wire.sysvars.trans clock).symm wire.origDataLens unwritten agree
 
 /-- `presents_of_tables` for the declared entries of a call, placed as `invokeSigned` places them. -/
 theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {pid program : Pubkey}

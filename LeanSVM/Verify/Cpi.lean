@@ -386,12 +386,16 @@ theorem cpiTakenFor.key {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {p
   · exact memEq32_self mem _
   · exact memEq32_symm mem info.keyPtr pk carries
 
+/-- A program among the caller's accounts that has this key is this account itself, with the same lengths and flags. -/
+def cpiRecordsAgree (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) (info : CpiAccountInfo) : Prop :=
+  ∀ cs ∈ slots, cs.isExecutable = true → cs.key = memReadBytes mem info.keyPtr 32 →
+    cs.info = { info with infoPtr := cs.info.infoPtr, keyPtr := cs.info.keyPtr }
+
 /-- Where every program recorded under the key of `info` says what `info` says, what is taken for it differs from
 `info` only in where the two pointers lead from, not in what they point to. -/
 theorem cpiTakenFor.of_records {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {pk : UInt64}
     {info r : CpiAccountInfo} (taken : cpiTakenFor mem slots pk info r)
-    (records : ∀ cs ∈ slots, cs.isExecutable = true → cs.key = memReadBytes mem info.keyPtr 32 →
-      cs.info = { info with infoPtr := cs.info.infoPtr, keyPtr := cs.info.keyPtr })
+    (records : cpiRecordsAgree mem slots info)
     (keys : memReadBytes mem pk 32 = memReadBytes mem info.keyPtr 32) :
     ∃ infoPtr keyPtr, r = { info with infoPtr := infoPtr, keyPtr := keyPtr } ∧
       memReadBytes mem keyPtr 32 = memReadBytes mem info.keyPtr 32 := by
@@ -2427,5 +2431,43 @@ theorem OwnRecord.of_header {s t : SvmState} {acc : AccountView} (h : OwnRecord 
   · simp only [expectedCpiInfo, length, byte ABI.accIsSignerOffset 1 rfl (by omega),
       byte ABI.accIsWritableOffset 2 rfl (by omega)]
   · exact (byte ABI.accIsExecutableOffset 3 rfl (by omega)).symm.trans zero
+
+/-- Whether the seeds sign for a key depends on the key's bytes, not on where they are. -/
+theorem cpiSignedBySeeds_of_same_key {mem : UInt64 → UInt8} {caller : List UInt8} {k k' seeds len : UInt64}
+    (same : memReadBytes mem k 32 = memReadBytes mem k' 32) :
+    cpiSignedBySeeds mem caller k seeds len = cpiSignedBySeeds mem caller k' seeds len := by
+  have loop : ∀ (n : Nat) (at_ : UInt64),
+      cpiSignedBySeedsLoop mem caller k at_ n = cpiSignedBySeedsLoop mem caller k' at_ n := by
+    intro n
+    induction n with
+    | zero => exact fun _ => rfl
+    | succ n ih =>
+      intro at_
+      simp only [cpiSignedBySeedsLoop, same, ih]
+  unfold cpiSignedBySeeds
+  rw [loop]
+
+/-- An account taken for one whose records agree signs exactly when that one does, and has its key. -/
+theorem cpiTakenFor.signs {mem : UInt64 → UInt8} {inv : CpiInvocation} {pk : UInt64} {info r : CpiAccountInfo}
+    (taken : cpiTakenFor mem inv.callerSlots pk info r) (records : cpiRecordsAgree mem inv.callerSlots info)
+    (keys : memReadBytes mem pk 32 = memReadBytes mem info.keyPtr 32) :
+    memReadBytes mem r.keyPtr 32 = memReadBytes mem info.keyPtr 32 ∧
+      ∀ i, cpiCalleeIsSigner mem inv i r = cpiCalleeIsSigner mem inv i info := by
+  obtain ⟨infoPtr, keyPtr, rfl, same⟩ := taken.of_records records keys
+  refine ⟨same, fun i => ?_⟩
+  have keys_ : memReadPubkey mem keyPtr = memReadPubkey mem info.keyPtr := pubkeyToBytes_injective (by
+    rw [← memReadBytes_32_eq_pubkeyToBytes_mem, ← memReadBytes_32_eq_pubkeyToBytes_mem, same])
+  unfold memReadPubkey at keys_
+  simp only [Pubkey.mk.injEq] at keys_
+  have eq : ∀ p, memEq32 mem keyPtr p = memEq32 mem info.keyPtr p := fun p => by
+    unfold memEq32
+    rw [keys_.1, keys_.2.1, keys_.2.2.1, keys_.2.2.2]
+  have seeds : cpiSignedBySeeds mem inv.callerProgramId keyPtr inv.seedsPtr inv.seedsLen =
+      cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen :=
+    cpiSignedBySeeds_of_same_key same
+  have privileges : cpiCallerPrivileges inv.callerSlotPrivileges mem { info with infoPtr := infoPtr, keyPtr := keyPtr } =
+      cpiCallerPrivileges inv.callerSlotPrivileges mem info := rfl
+  unfold cpiCalleeIsSigner
+  simp only [eq, seeds, privileges]
 
 end LeanSVM.Verify
