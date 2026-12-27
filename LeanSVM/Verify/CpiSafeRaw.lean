@@ -17,6 +17,7 @@ open LeanSVM LeanSVM.Verify
 open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CpiSafe
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiInvokeAuto
 open LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.CpiSafeSeeds
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.LowerSyscallFraming
 open LeanSVM.Compiler.CompileProofs
 
@@ -151,8 +152,9 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
     have word : w.readU64 (x + ABI.accDataLenOffset) = s.readU64 (x + ABI.accDataLenOffset) ∨
         (w.readU64 (x + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
       by_cases own : ∃ info ∈ cpiActiveInfos s.mem inv, info.lamportsPtr = x + ABI.accLamportsOffset ∧
-          ∃ window, cpiWriteWindowOf s.mem prop inv info mode = some window ∧ window.isOwned = true
-      · obtain ⟨info, active, lamportsAt, window, made, owned⟩ := own
+          ∃ window, cpiWriteWindowOf s.mem prop inv info mode = some window ∧ window.isOwned = true ∧
+            window.lenChanged = true
+      · obtain ⟨info, active, lamportsAt, window, made, owned, changed⟩ := own
         refine .inr ?_
         have listed : info ∈ inv.infos := by
           unfold cpiActiveInfos at active
@@ -187,7 +189,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
             have short : (UInt64.ofNat k).toNat = k := Nat.mod_eq_of_lt (by omega)
             rw [eq, UInt64.lt_iff_toNat_lt, short]
             exact small
-          simp [owned, hit]
+          simp [owned, changed, hit]
         have read : w.readU64 (x + ABI.accDataLenOffset) = memReadU64 prop (info.lamportsPtr + 8) := by
           rw [lamportsAt, show x + ABI.accLamportsOffset + 8 = x + ABI.accDataLenOffset from by
             rw [UInt64.add_assoc]; rfl, memReadU64_eq_readU64 { s with mem := prop }]
@@ -207,11 +209,26 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
         · cases rest
         rename_i grown
         have grown : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true := by simpa using grown
-        have equal : memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) := by
+        have agree : cpiLensAgree s.mem prop info = true := by
           split at rest
-          · exact eq_of_beq rest
+          · exact rest
           · simp only [Bool.and_eq_true] at rest
-            exact eq_of_beq rest.1.1.2
+            exact rest.1.1.2
+        have differs : memReadU64 prop (info.infoPtr + 16) ≠ info.dataLen := by
+          have whole : window.lenChanged = (memReadU64 prop (info.infoPtr + 16) != info.dataLen) := by
+            unfold cpiWriteWindowOf at made
+            split at made
+            · cases made
+            · cases made
+              rfl
+          rw [whole] at changed
+          exact bne_iff_ne.1 changed
+        have equal : memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) := by
+          unfold cpiLensAgree at agree
+          rw [Bool.or_eq_true, Bool.and_eq_true] at agree
+          rcases agree with same | ⟨kept, -⟩
+          · exact eq_of_beq same
+          · exact absurd (eq_of_beq kept) differs
         have bounded : (memReadU64 prop (info.infoPtr + 16)).toNat ≤
             cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
           unfold cpiGrowthOk at grown
@@ -299,7 +316,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
             y.toNat + 88 + ycs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ x.toNat + 80 :=
           (Decidable.em (y = x)).imp id far
         have samy : y = x → y.toNat = x.toNat := congrArg _
-        rcases contains with h | ⟨owned, ((h | h) | h) | h⟩
+        rcases contains with h | ⟨owned, (h | ⟨changed, h | h⟩) | h⟩
         · have := near (by omega) h
           rcases other with e | o | o
           · have := samy e
@@ -316,7 +333,7 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
           omega
         · rcases other with e | o | o
           · subst e
-            exact own ⟨info, active, yl, _, whole, (by rw [Bool.or_eq_true]; exact owned)⟩
+            exact own ⟨info, active, yl, _, whole, (by rw [Bool.or_eq_true]; exact owned), changed⟩
           · have := near (by omega) h
             omega
           · have := near (by omega) h
@@ -345,6 +362,109 @@ private theorem Holds.after {accs : List AccountView} {a b c d e rc : UInt64} {s
     · exact bounded
   refine ⟨stack ▸ holds.stack, fun cs h => holds.slots cs (slots ▸ h), recorded, fun a ha b hb => ?_⟩
   exact (holds.apart a ha b hb).imp id fun apart cs h => apart cs (slots ▸ h)
+
+/-- A call writes nothing of the stack above the tables that name its accounts. -/
+private theorem call_keeps {accs : List AccountView} {a b c d e rc : UInt64} {s w : SvmState} (holds : Holds accs s)
+    (infos : InfosOf accs s (invocation s.mem s.toMeta (a, b, c, d, e))) (top : Nat)
+    (below : ∀ info ∈ (invocation s.mem s.toMeta (a, b, c, d, e)).infos, info.infoPtr.toNat + 24 ≤ top)
+    (run : sysInvokeSignedC a b c d e s = .ok rc w) :
+    ∀ x : Ptr, top ≤ x.toNat → x.toNat < ACC_MEM_LO.toNat → w.mem x = s.mem x := by
+  obtain ⟨inv, prop, mode, rfl, -, -, -, valid, mem⟩ := call_ok run
+  intro x high low
+  rw [mem, ite_eq_right]
+  intro hit
+  obtain ⟨window, inside, contains⟩ := List.any_eq_true.1 hit
+  obtain ⟨info, active, made⟩ := List.mem_filterMap.1 inside
+  have listed : info ∈ (invocation s.mem s.toMeta (a, b, c, d, e)).infos := by
+    unfold cpiActiveInfos at active
+    obtain ⟨⟨j, i⟩, inside, picked⟩ := List.mem_filterMap.1 active
+    dsimp only at picked
+    split at picked
+    · cases picked
+      exact List.fst_mem_of_mem_zipIdx inside
+    · cases picked
+  obtain ⟨y, hy, yl, yo, yd, ylen, -⟩ := infos info listed
+  have infoTop := below info listed
+  have yat := holds.input y hy
+  obtain ⟨ycs, yfound, yhigh, ylength⟩ := yat.recorded
+  have ylow := yat.low
+  have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have n72 : ABI.accLamportsOffset.toNat = 72 := rfl
+  have n40 : ABI.accOwnerOffset.toNat = 40 := rfl
+  have n88 : ABI.accDataOffset.toNat = 88 := rfl
+  have p72 : info.lamportsPtr.toNat = y.toNat + 72 := by
+    rw [yl]
+    exact u64_add_ofNat_toNat_noWrap (k := 72) (by omega)
+  have p40 : info.ownerPtr.toNat = y.toNat + 40 := by
+    rw [yo]
+    exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+  have p88 : info.dataPtr.toNat = y.toNat + 88 := by
+    rw [yd]
+    exact u64_add_ofNat_toNat_noWrap (k := 88) (by omega)
+  have p16 : (info.infoPtr + 16).toNat = info.infoPtr.toNat + 16 :=
+    u64_add_ofNat_toNat_noWrap (k := 16) (by omega)
+  have p8 : (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 :=
+    u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
+  have eight : (8 : UInt64).toNat = 8 := rfl
+  have thirtyTwo : (32 : UInt64).toNat = 32 := rfl
+  have len : info.dataLen.toNat ≤ ycs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+    rw [ylen]
+    exact ylength
+  have written : (cpiWritebackDataLen info.dataLen (memReadU64 prop (info.infoPtr + 16))).toNat ≤
+      ycs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∨
+      cpiMetaAllowsWrite s.mem (invocation s.mem s.toMeta (a, b, c, d, e)) info = false := by
+    cases allows : cpiMetaAllowsWrite s.mem (invocation s.mem s.toMeta (a, b, c, d, e)) info with
+    | false => exact .inr rfl
+    | true =>
+      refine .inl ?_
+      have checked := List.all_eq_true.1 valid info active
+      rw [Bool.and_eq_true, Bool.and_eq_true] at checked
+      have rest := checked.2
+      rw [allows] at rest
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at rest
+      split at rest
+      · cases rest
+      rename_i grown
+      have grown : cpiGrowthOk (invocation s.mem s.toMeta (a, b, c, d, e)) info
+          (memReadU64 prop (info.infoPtr + 16)) = true := by simpa using grown
+      refine writeback_le _ _ _ (by omega) len ?_
+      unfold cpiGrowthOk at grown
+      rw [Bool.or_eq_true] at grown
+      rcases grown with kept | limited
+      · exact .inl (UInt64.le_iff_toNat_le.1 (of_decide_eq_true kept))
+      · have slotsAt : (invocation s.mem s.toMeta (a, b, c, d, e)).callerSlots = s.callerSlots := rfl
+        rw [slotsAt, yl, yfound] at limited
+        exact .inr (of_decide_eq_true limited)
+  unfold cpiWriteWindowOf at made
+  split at made
+  · cases made
+  rename_i allowed
+  have written := written.resolve_right (by simpa using allowed)
+  cases made
+  simp only [CpiWriteWindow.contains, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at contains
+  rcases contains with h | ⟨-, (h | ⟨-, h | h⟩) | h⟩
+  · have := near (by omega) h
+    omega
+  · have := near (by omega) h
+    omega
+  · have := near (by omega) h
+    omega
+  · have := near (by omega) h
+    omega
+  · have bound : ∀ n : UInt64, (n = 0 ∨ n = cpiWritebackDataLen info.dataLen
+        (memReadU64 prop (info.infoPtr + 16))) → x - info.dataPtr < n → False := by
+      intro n is inside
+      have short : n.toNat ≤ ycs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+        rcases is with rfl | rfl
+        · exact Nat.zero_le _
+        · exact written
+      have := near (by omega) inside
+      omega
+    refine bound _ ?_ h
+    split
+    · exact .inr rfl
+    · exact .inl rfl
 
 /-! ## One call -/
 
@@ -385,7 +505,9 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m in
     (entriesIn : ∀ e ∈ L.entries, e.1 ∈ accs) (viewsIn : ∀ a ∈ L.views, a ∈ accs)
     (floor : AllocBound.frameTop callDepthCpi ≤ lo.toNat) (dataLow : lo.toNat ≤ ix.ptr.toNat)
     (data : ix.ptr.toNat + ix.len.toNat ≤ stackCell.toNat)
+    (seeds : SeedsKept hi t.mem L.groups L.count)
     (rest : ∀ rc w, Holds accs w → w.stackSp = lo → w.cpiHandler = t.cpiHandler →
+      (∀ x : Ptr, hi.toNat ≤ x.toNat → x.toNat < ACC_MEM_LO.toNat → w.mem x = t.mem x) →
       next rc { w with cpiHandler := guardHandler C w.cpiHandler } =
         withCpi (guardHandler C w.cpiHandler) (next rc w)) :
     (marshalLayout order L program ix >>= fun _ =>
@@ -433,7 +555,7 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m in
       refine seen_of_spec (s := { t with stackSp := hi }) low spec (metasPtr := L.metasPtr) header.1 header.2
         (by omega) (stackVis _ _ (by have := fit.metasBounds.1; omega) (by omega)) (stackVis _ _ (by omega) data) (input _ (holds.input _ programIn))
         (fun e h => input _ (holds.input _ (entriesIn e h))) (fun a h => input _ (holds.input _ (viewsIn a h)))
-        holds.slots
+        holds.slots (seeds u.mem fun a h _ => frame.outside a (.inr h))
     have kept : u.cpiHandler = t.cpiHandler := frame.handler
     have same := invoke_same L.ixPtr L.infosPtr (UInt64.ofNat L.views.length) L.groups L.count
       (guardHandler C t.cpiHandler) u (by
@@ -474,9 +596,21 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m in
           rw [u64_add_ofNat_toNat_noWrap (by omega)]
           omega
       have held : Holds accs w := heldAt.after infos run
+      have untouched := call_keeps heldAt infos hi.toNat (fun info h => by
+        change info ∈ (L.call.inv u).infos at h
+        rw [spec.infos] at h
+        obtain ⟨a, inside, i, small, rfl⟩ := infos_at _ L.views _ info h
+        have infosTop := fit.infosBounds.2
+        have infosNum := fit.viewsCount
+        have base := L.infosPtr.toNat_lt
+        have := hi.toNat_lt
+        change (L.infosPtr + UInt64.ofNat (56 * i)).toNat + 24 ≤ _
+        rw [u64_add_ofNat_toNat_noWrap (by omega)]
+        omega) run
       obtain ⟨_, _, _, _, stackKept, _, handlerKept, _⟩ := call_ok run
       have wHandler : w.cpiHandler = t.cpiHandler := handlerKept.trans kept
-      have := rest rc w held (stackKept.trans frame.sp) wHandler
+      have := rest rc w held (stackKept.trans frame.sp) wHandler fun x high low =>
+        (untouched x high low).trans (frame.outside x (.inr high))
       rwa [wHandler] at this
 
 end LeanSVM.Verify.CpiSafeRaw

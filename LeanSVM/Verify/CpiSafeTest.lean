@@ -65,12 +65,13 @@ theorem startEpoch_clears : Clears (Handler.entryPda TransactionHandlerSignedTes
     HandlerReadsTest.startEpochRun) :=
   bound_entryPda_runsSame _ (fun _ _ _ h => h) _ (gateSafe_check _) _ TransactionHandlerSignedTest.sendRewards
     (fun signer now a slot new p => by
-      change (if a != 0 then _ else _) = _ ∨ (if a != 0 then _ else _) = _ ∨ ∃ s, (if a != 0 then _ else _) = _
+      change (if a != 0 then _ else _) = _ ∨ (if a != 0 then _ else _) = _ ∨
+        ∃ s, some signer = some s ∧ (if a != 0 then _ else _) = _
       split
-      · exact .inr (.inr ⟨signer, rfl⟩)
+      · exact .inr (.inr ⟨signer, rfl, rfl⟩)
       · exact .inl rfl)
     (fun _ _ _ => ⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, by show 40 + 72 * 3 ≤ 256; decide⟩)
-    (by decide) (by decide)
+    (fun _ _ _ _ => trivial) (by decide) (by decide)
     (fun _ now => TransactionHandlerSignedTest.safe now) (fun _ now => TransactionHandlerSignedTest.bounded now) _ _
 
 theorem changeVote_clears : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRecord.storedBump (holder := 1) (off := 8))
@@ -78,7 +79,7 @@ theorem changeVote_clears : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRe
   entryPda_runsSame _ _ (gateSafe_storedBump _ 1 8) _ (by decide)
     (fun _ now => by dsl_safe DslPdaStoredBumpTest.changeVote now)
     (fun _ now => by dsl_bounded DslPdaStoredBumpTest.changeVote now)
-    (fun _ _ _ _ _ _ _ _ => guardedAfter_pure) _ _
+    (fun _ _ _ _ _ _ _ _ _ => guardedAfter_pure) _ _
 
 open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
 theorem guestBook_clears : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) :=

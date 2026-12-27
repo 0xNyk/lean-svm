@@ -21,7 +21,7 @@ open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract Lea
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeBound
-open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.CpiSafeSeeds LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.Handler (getClockNow ClockNow)
 
@@ -696,48 +696,54 @@ theorem entryTimed_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α
   rw [cursor] at finalRun
   exact finalRun
 
-/-- What a handler with calls of a `BoundCpiSpecExt` declares: its step is that call, signed or not, or none. -/
+/-- What a handler with calls of a `BoundCpiSpecExt` declares: its step is that call, or that call signed with
+`signer`, or none. -/
 def Declares {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) len α β)
-    (spec : BoundCpiSpecExt (Fin n) α β) : Prop :=
+    (spec : BoundCpiSpecExt (Fin n) α β) (signer : Option (PdaSigner (Fin n))) : Prop :=
   ∀ a slot new p, h.after a slot new p = Pure.pure () ∨ h.after a slot new p = spec.toAfter a slot new p ∨
-    ∃ signer : PdaSigner (Fin n), h.after a slot new p = spec.toAfterSigned signer a slot new p
+    ∃ with_, signer = some with_ ∧ h.after a slot new p = spec.toAfterSigned with_ a slot new p
 
 /-- What a declared step owes wherever the stack is high enough for the call. -/
 theorem declared_guarded {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {k n : Nat} {len : UInt64} {α β : Type} {h : Handler k (Fin n) len α β} {spec : BoundCpiSpecExt (Fin n) α β}
-    (declared : Declares h spec) (sized : ∀ a slot new, Sized spec a slot new) {top : Ptr}
+    {signer : Option (PdaSigner (Fin n))} (declared : Declares h spec signer) (sized : ∀ a slot new, Sized spec a slot new) {top : Ptr}
     (cell : top.toNat ≤ stackCell.toNat) (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat)
-    (a : α) (slot : UInt64) (new : β) (p : Query.Cursor (Fin n)) : GuardedAfter C top p (h.after a slot new p) := by
+    (a : α) (slot : UInt64) (new : β) (p : Query.Cursor (Fin n))
+    (shown : SignerShown p (CallSigner.ofSeeds (spec.signer a slot new)))
+    (signerShown : ∀ s, signer = some s → s.toPdaSeeds.ptrsAbove p ACC_MEM_LO) :
+    GuardedAfter C top p (h.after a slot new p) := by
   intro s standing
   have ready : Ready p (spec.entries a slot new) spec.progSlot (need spec) s := by
     refine ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
       rw [standing.stack] <;> omega
-  rcases declared a slot new p with none | call | ⟨signer, call⟩
+  rcases declared a slot new p with none | call | ⟨with_, same, call⟩
   · rw [none]
     rfl
   · rw [call]
-    exact toAfter_guarded covers (sized a slot new) ready
+    exact toAfter_guarded covers (sized a slot new) ready shown
   · rw [call]
-    exact toAfterSigned_guarded covers (sized a slot new) ready
+    exact toAfterSigned_guarded covers (sized a slot new) ready (signerShown with_ same)
 
 /-- One call of a declared specification, the step a handler's `after` names. -/
 theorem toAfter_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {a : α} {slot : UInt64} {new : β}
     (sized : Sized spec a slot new) {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
-    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n)) :
+    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n))
+    (shown : SignerShown p (CallSigner.ofSeeds (spec.signer a slot new))) :
     GuardedAfter C top p (spec.toAfter a slot new p) := by
   intro s standing
-  refine toAfter_guarded covers sized ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
-    rw [standing.stack] <;> omega
+  refine toAfter_guarded covers sized ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩
+    shown <;> rw [standing.stack] <;> omega
 
 theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {signer : PdaSigner (Fin n)} {a : α}
     {slot : UInt64} {new : β} (sized : Sized spec a slot new) {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
-    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n)) :
+    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n))
+    (shown : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO) :
     GuardedAfter C top p (spec.toAfterSigned signer a slot new p) := by
   intro s standing
   refine toAfterSigned_guarded covers sized
-    ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
+    ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ shown <;>
     rw [standing.stack] <;> omega
 
 /-- A call written out as `invokeBoundExt` over accounts `q` that are among the handler's, as a hand-written `after`
@@ -749,7 +755,8 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
     (dataAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (dataFits : data.byteLen ≤ ixReserve.toNat)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve) (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
     {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
-    (stack : AllocBound.frameTop callDepthCpi + (ixReserve.toNat + 160 + reserve.toNat) ≤ top.toNat) :
+    (stack : AllocBound.frameTop callDepthCpi + (ixReserve.toNat + 160 + reserve.toNat) ≤ top.toNat)
+    (shown : SignerShown q signer) :
     GuardedAfter C top p (invokeBoundExt target reserve ixReserve (q.slot program) data entries signer q err) := by
   intro s standing
   let spec : BoundCpiSpecExt (Fin m) Unit Unit :=
@@ -772,36 +779,42 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
     simp only [Handler.callBody, spec, invokeBody_eq_invokeSigned]
   rw [body]
   exact guarded covers (spec := spec) (p := q) (v := ()) (slot := 0) (new := ())
-    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer
+    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer shown
 
 /-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
 specification. -/
 theorem bound_entry_runsSame (C : Input → Clear)
     (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
-    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec)
-    (sized : ∀ a slot new, Sized spec a slot new) (small : n < 2 ^ 64)
+    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec none)
+    (sized : ∀ a slot new, Sized spec a slot new)
+    (shown : ∀ a slot new (p : Query.Cursor (Fin n)), SignerShown p (CallSigner.ofSeeds (spec.signer a slot new)))
+    (small : n < 2 ^ 64)
     (stack : AllocBound.frameTop callDepthCpi + need spec + 40 ≤ STACK_MEM_HI.toNat)
     (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded) (dupErr : UInt64) :
     RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
   have cell : (STACK_MEM_HI - 40).toNat ≤ stackCell.toNat := by decide
   have top : (STACK_MEM_HI - 40).toNat + 40 = STACK_MEM_HI.toNat := by decide
   exact entry_runsSame C h small safe bounded
-    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p) dupErr
+    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p
+      (shown a slot new p) (fun _ h => nomatch h)) dupErr
 
 /-- **A timed entry whose calls are of one `BoundCpiSpecExt`.** -/
 theorem bound_entryTimed_runsSame (C : Input → Clear)
     (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
-    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec)
-    (sized : ∀ a slot new, Sized spec a slot new) (small : n < 2 ^ 64)
+    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec none)
+    (sized : ∀ a slot new, Sized spec a slot new)
+    (shown : ∀ a slot new (p : Query.Cursor (Fin n)), SignerShown p (CallSigner.ofSeeds (spec.signer a slot new)))
+    (small : n < 2 ^ 64)
     (stack : AllocBound.frameTop callDepthCpi + need spec + 40 ≤ STACK_MEM_HI.toNat)
     (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded) (dupErr : UInt64) :
     RunsSameGuarded C (Handler.entryTimed h getClockNow dupErr) := by
   have cell : (STACK_MEM_HI - 40).toNat ≤ stackCell.toNat := by decide
   have top : (STACK_MEM_HI - 40).toNat + 40 = STACK_MEM_HI.toNat := by decide
   exact entryTimed_runsSame C h small safe bounded
-    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p) dupErr
+    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p
+      (shown a slot new p) (fun _ h => nomatch h)) dupErr
 
 end LeanSVM.Verify.CpiSafeEntry
 

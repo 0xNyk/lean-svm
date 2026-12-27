@@ -11,6 +11,8 @@ set_option linter.unusedSectionVars false
 
 namespace LeanSVM.Verify.CpiSafeFrame
 
+open LeanSVM.Verify.CpiSafeSeeds
+
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslCreateRecord
 open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CpiSafe
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.CompileProofs
@@ -114,12 +116,76 @@ theorem copy_quiet (dst src : Ptr) : CpiSafeBound.Quiet (pubkeyCopy dst src) := 
 
 /-- How much lower the stack may be after a step, and no higher. -/
 def Lowered (n : Nat) (s t : SvmState) : Prop :=
-  s.stackSp.toNat ≤ t.stackSp.toNat + n ∧ t.stackSp.toNat ≤ s.stackSp.toNat
+  s.stackSp.toNat ≤ t.stackSp.toNat + n ∧ t.stackSp.toNat ≤ s.stackSp.toNat ∧
+    ∀ x : Ptr, s.stackSp.toNat ≤ x.toNat → x.toNat < ACC_MEM_LO.toNat → t.mem x = s.mem x
 
 theorem Lowered.trans {n m : Nat} {s t u : SvmState} (a : Lowered n s t) (b : Lowered m t u) :
-    Lowered (n + m) s u := by
-  unfold Lowered at *
-  omega
+    Lowered (n + m) s u :=
+  ⟨by have := a.1; have := b.1; omega, Nat.le_trans b.2.1 a.2.1,
+    fun x h h' => (b.2.2 x (Nat.le_trans a.2.1 h) h').trans (a.2.2 x h h')⟩
+
+theorem Lowered.mono {n m : Nat} {s t : SvmState} (a : Lowered n s t) (le : n ≤ m) : Lowered m s t :=
+  ⟨Nat.le_trans a.1 (Nat.add_le_add_left le _), a.2⟩
+
+/-- The seeds are still there after steps that leave the stack above. -/
+theorem seeds_after {n : Nat} {s t : SvmState} {p len : UInt64} (seeds : SeedsKept s.stackSp s.mem p len)
+    (low : Lowered n s t) : SeedsKept t.stackSp t.mem p len :=
+  seeds.lower low.2.1 low.2.2
+
+/-- A step that writes nothing from `top` up. -/
+def Keeps {α : Type} (top : Ptr) (act : SolanaM α) : Prop :=
+  ∀ s a t, act s = .ok a t → ∀ x : Ptr, top.toNat ≤ x.toNat → t.mem x = s.mem x
+
+theorem Keeps.bind {α β : Type} {top : Ptr} {act : SolanaM α} {next : α → SolanaM β} (first : Keeps top act)
+    (rest : ∀ a, Keeps top (next a)) : Keeps top (act >>= next) := fun s b t run x h => by
+  obtain ⟨a, u, one, two⟩ := (bind_ok_iff ..).mp run
+  exact (rest a _ _ _ two x h).trans (first _ _ _ one x h)
+
+theorem keeps_load (p : Ptr) (top : Ptr) : Keeps top (rawLoadU64 p) := fun s _ _ run x _ => by
+  cases run
+  rfl
+
+theorem keeps_rawStore64 {p v top : Ptr} (fits : p.toNat + 8 ≤ 2 ^ 64) (le : p.toNat + 8 ≤ top.toNat) :
+    Keeps top (rawStoreU64 p v) := fun s _ _ run x high => by
+  cases run
+  exact LeanSVM.Verify.MemBytes.writeU64_mem_outside _ _ _ _ fits (Or.inr (by omega))
+
+theorem keeps_store64 {p off v top : Ptr} (fits : (p + off).toNat + 8 ≤ 2 ^ 64)
+    (le : (p + off).toNat + 8 ≤ top.toNat) : Keeps top (storeU64 p off v) := keeps_rawStore64 fits le
+
+theorem keeps_store32 {p off top : Ptr} {v : UInt32} (fits : (p + off).toNat + 4 ≤ 2 ^ 64)
+    (le : (p + off).toNat + 4 ≤ top.toNat) : Keeps top (storeU32 p off v) := fun s _ _ run x high => by
+  cases run
+  exact mem_writeU32_outside s (p + off) x v fits fun h => by
+    have := h.2
+    have four : (4 : UInt64).toNat = 4 := rfl
+    omega
+
+theorem keeps_store8 {p off top : Ptr} {v : UInt8} (le : (p + off).toNat + 1 ≤ top.toNat) :
+    Keeps top (storeU8 p off v) := fun s _ _ run x high => by
+  cases run
+  change (if x == p + off then v else s.mem x) = s.mem x
+  have ne : x ≠ p + off := fun h => by
+    rw [h] at high
+    omega
+  rw [beq_false_of_ne ne]
+  rfl
+
+theorem keeps_copy {dst src top : Ptr} (le : dst.toNat + 32 ≤ top.toNat) : Keeps top (pubkeyCopy dst src) := by
+  have cell := top.toNat_lt
+  have at_ : ∀ k : UInt64, k.toNat ≤ 24 → (dst + k).toNat = dst.toNat + k.toNat := fun k h =>
+    add_toNat (by omega)
+  have a8 := at_ 8 (by decide)
+  have a16 := at_ 16 (by decide)
+  have a24 := at_ 24 (by decide)
+  have n8 : (8 : UInt64).toNat = 8 := rfl
+  have n16 : (16 : UInt64).toNat = 16 := rfl
+  have n24 : (24 : UInt64).toNat = 24 := rfl
+  unfold pubkeyCopy
+  exact (keeps_load _ _).bind fun _ => (keeps_rawStore64 (by omega) (by omega)).bind fun _ =>
+    (keeps_load _ _).bind fun _ => (keeps_rawStore64 (by omega) (by omega)).bind fun _ =>
+    (keeps_load _ _).bind fun _ => (keeps_rawStore64 (by omega) (by omega)).bind fun _ =>
+    (keeps_load _ _).bind fun _ => keeps_rawStore64 (by omega) (by omega)
 
 /-- A frame of `n` bytes, the stores of the instruction data, the tables and one call. -/
 theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
@@ -131,6 +197,9 @@ theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : 
       Scratch (stores buf) ∧ (L buf).Fits buf s.stackSp ∧ (∀ e ∈ (L buf).entries, e.1 ∈ accs) ∧
       (∀ a ∈ (L buf).views, a ∈ accs) ∧ buf.toNat ≤ (ix buf).ptr.toNat ∧
       (ix buf).ptr.toNat + (ix buf).len.toNat ≤ s.stackSp.toNat)
+    (keeps : ∀ buf : Ptr, buf.toNat + n.toNat = s.stackSp.toNat → Keeps s.stackSp (stores buf))
+    (seeds : ∀ buf : Ptr, buf.toNat + n.toNat = s.stackSp.toNat →
+      SeedsKept s.stackSp s.mem (L buf).groups (L buf).count)
     (rest : ∀ w, Holds accs w → Lowered n.toNat s w → Same C next w) :
     Same C (stackAlloc n >>= fun buf => stores buf >>= fun _ => marshalLayout order (L buf) program (ix buf) >>= fun _ =>
       sysInvokeSignedC (L buf).ixPtr (L buf).infosPtr (UInt64.ofNat (L buf).views.length) (L buf).groups
@@ -150,7 +219,9 @@ theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : 
     change buf.toNat ≤ _
     omega)
   refine call_then covers (accs := accs) (t := u) (lo := buf) (hi := s.stackSp) held fit stays.stack cell programIn
-    entries views (by omega) dataLow (by omega) fun rc w holdsW sp _ => ?_
+    entries views (by omega) dataLow (by omega)
+    ((seeds buf nat).lower (Nat.le_refl _) fun a high _ => keeps buf nat _ _ _ stored a high)
+    fun rc w holdsW sp _ untouched => ?_
   refine quiet_bind (require_quiet _ _) fun _ v required _ => ?_
   have same : v = w := by
     unfold SolanaM.require at required
@@ -160,9 +231,8 @@ theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : 
     · cases required
   subst same
   refine rest v holdsW ?_
-  unfold Lowered
-  rw [sp]
-  omega
+  refine ⟨by rw [sp]; omega, by rw [sp]; omega, fun x high low => ?_⟩
+  exact (untouched x high low).trans (keeps buf nat _ _ _ stored x high)
 
 /-- The accounts named by a handler are among the accounts that stand. -/
 theorem holds_of_standing {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)} {u : SvmState} (standing : Standing top p u)

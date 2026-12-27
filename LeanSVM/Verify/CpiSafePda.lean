@@ -24,7 +24,7 @@ open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.C
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.LowerSemantics LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.CpiSafeRaw
-open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.Query LeanSVM.Verify.Handler
+open LeanSVM.Verify.CpiSafeSeeds LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.Query LeanSVM.Verify.Handler
 open LeanSVM.Verify.HandlerContract LeanSVM.Verify.MathSpecs
 
 /-! ## Steps under the guard -/
@@ -351,9 +351,18 @@ structure GateSafe {n : Nat} (check : PdaGate (Fin n)) : Prop where
   above : ∀ (specs : List SerializedAccSpec) (ixLen : UInt64) (s : SvmState), Placed specs ixLen s n →
     check.bounded (parsedInputs s specs ixLen n) → ∀ sp : Ptr, sp.toNat ≤ ACC_MEM_LO.toNat →
     check.ptrsAbove (parsedCursor specs ixLen n) sp
+  /-- The seeds lie in the account input, for the signer that signs with them. -/
+  seedsAbove : ∀ (specs : List SerializedAccSpec) (ixLen : UInt64) (s : SvmState), Placed specs ixLen s n →
+    check.bounded (parsedInputs s specs ixLen n) → check.seeds.ptrsAbove (parsedCursor specs ixLen n) ACC_MEM_LO
 
 theorem gateSafe_check {n : Nat} (chk : PdaCheck (Fin n)) : GateSafe chk.gate := by
-  refine ⟨fun p => check_quiet chk p, fun specs ixLen s at_ bounded sp below => ?_⟩
+  refine ⟨fun p => check_quiet chk p, fun specs ixLen s at_ bounded sp below => ?_,
+    fun specs ixLen s at_ bounded => ?seeds⟩
+  case seeds =>
+    obtain ⟨prog, one, two, three⟩ := bounded
+    have below := Nat.le_refl ACC_MEM_LO.toNat
+    exact ⟨key_above at_ below _ prog, item_above at_ below _ one, item_above at_ below _ two,
+      item_above at_ below _ three⟩
   obtain ⟨prog, one, two, three⟩ := bounded
   have account := key_above at_ below (.account chk.account) trivial
   exact ⟨⟨key_above at_ below _ prog, item_above at_ below _ one, item_above at_ below _ two,
@@ -401,7 +410,12 @@ private theorem withBump_quiet {ι : Type} (chk : VerifiedPdaCheckExt ι) (p : Q
 
 theorem gateSafe_storedBump {n : Nat} (chk : PdaCheck (Fin n)) (holder : Fin n) (off : UInt64) :
     GateSafe (chk.storedBump holder off) := by
-  refine ⟨fun p => ?_, fun specs ixLen s at_ bounded sp below => ?_⟩
+  refine ⟨fun p => ?_, fun specs ixLen s at_ bounded sp below => ?_, fun specs ixLen s at_ bounded => ?seeds⟩
+  case seeds =>
+    obtain ⟨⟨prog, one, two, three, -⟩, -⟩ := bounded
+    have below := Nat.le_refl ACC_MEM_LO.toNat
+    exact ⟨key_above at_ below _ prog, item_above at_ below _ one, item_above at_ below _ two,
+      item_above at_ below _ three⟩
   · change CpiSafeBound.Quiet (chk.runStoredBump holder off p)
     unfold PdaCheck.runStoredBump
     exact (withBump_quiet _ p).bind fun _ => (pubkeyEq_quiet _ _).bind fun _ => (require_quiet _ _).bind fun _ =>
@@ -424,7 +438,9 @@ theorem signed_same {n : Nat} (check : PdaGate (Fin n)) (safe : GateSafe check) 
       (_ : ValidSerializedInput w ACC_MEM_LO specs ixLen)
       (_ : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) (_ : w.stackSp = STACK_MEM_HI - 184)
       (_ : n ≤ specs.length) (_ : ∀ i : Fin n, dupAt specs i.val = false) (_ : w.cpiHandler = s.cpiHandler)
-      (signer : PdaSigner (Fin n)) (now : UInt64), Same C (body signer now (parsedCursor specs ixLen n)) w) :
+      (signer : PdaSigner (Fin n)) (now : UInt64)
+      (_ : signer.toPdaSeeds.ptrsAbove (parsedCursor specs ixLen n) ACC_MEM_LO),
+      Same C (body signer now (parsedCursor specs ixLen n)) w) :
     Same C (withPrefixTrailing n ACC_MEM_LO dupErr fun cur => runWithSigner check (fun signer p => slotNow >>= fun now =>
       body signer now p) cur owned) s := by
   obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
@@ -482,7 +498,7 @@ theorem signed_same {n : Nat} (check : PdaGate (Fin n)) (safe : GateSafe check) 
   have input : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w'.mem a = s.mem a := fun a high =>
     (mem2 a high).trans (outside_stack frame a high)
   refine rest specs ixLen w' (valid_above input valid) (slots2.trans (slots1.trans slots)) ?_ count fresh
-    (kept.trans (((safe.quiet _).kept checked).1)) _ _
+    (kept.trans (((safe.quiet _).kept checked).1)) _ _ (safe.seedsAbove specs ixLen s at_ inBounds)
   rw [sp2]
   decide
 
@@ -492,7 +508,7 @@ theorem signed_same {n : Nat} (check : PdaGate (Fin n)) (safe : GateSafe check) 
 theorem entryPda_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type} (check : PdaGate (Fin n))
     (gate : GateSafe check) (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
     (safe : ∀ signer now, (h signer now).toUpdateN.Safe) (bounded : ∀ signer now, (h signer now).toUpdateN.Bounded)
-    (after : ∀ (x : Input) [GuardCode] signer now a slot new p,
+    (after : ∀ (x : Input) [GuardCode] signer now a slot new p, signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO →
       GuardedAfter (C x) (STACK_MEM_HI - 184) p ((h signer now).after a slot new p))
     (dupErr : UInt64) (owned : check.seeds.prog = .program) :
     RunsSameGuarded C (Handler.entryPda check h dupErr owned) := by
@@ -503,17 +519,18 @@ theorem entryPda_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α �
   change Same (C x) (Handler.entryPda check h dupErr owned ACC_MEM_LO) s
   unfold Handler.entryPda
   refine signed_same check gate owned (fun signer now p => (h signer now).run (Pure.pure now) p) small dupErr contract
-    fun specs ixLen w valid slots stack count fresh _ signer now => ?_
+    fun specs ixLen w valid slots stack count fresh _ signer now seedsIn => ?_
   exact run_runsSame (C := C x) (top := STACK_MEM_HI - 184) (g := guardHandler (C x) w.cpiHandler) (h signer now)
     (safe signer now) (bounded signer now) valid slots stack count fresh rfl now
-    fun a new => after x signer now a now new _
+    fun a new => after x signer now a now new _ seedsIn
 
 /-- **A signed entry whose calls are of one `BoundCpiSpecExt`.** -/
 theorem bound_entryPda_runsSame (C : Input → Clear)
     (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (check : PdaGate (Fin n)) (gate : GateSafe check)
     (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) (spec : BoundCpiSpecExt (Fin n) α β)
-    (declared : ∀ signer now, Declares (h signer now) spec) (sized : ∀ a slot new, Sized spec a slot new)
+    (declared : ∀ signer now, Declares (h signer now) spec (some signer)) (sized : ∀ a slot new, Sized spec a slot new)
+    (shown : ∀ a slot new (p : Query.Cursor (Fin n)), SignerShown p (CallSigner.ofSeeds (spec.signer a slot new)))
     (small : n < 2 ^ 64) (stack : AllocBound.frameTop callDepthCpi + need spec + 184 ≤ STACK_MEM_HI.toNat)
     (safe : ∀ signer now, (h signer now).toUpdateN.Safe) (bounded : ∀ signer now, (h signer now).toUpdateN.Bounded)
     (dupErr : UInt64) (owned : check.seeds.prog = .program) :
@@ -521,8 +538,8 @@ theorem bound_entryPda_runsSame (C : Input → Clear)
   have cell : (STACK_MEM_HI - 184).toNat ≤ stackCell.toNat := by decide
   have top : (STACK_MEM_HI - 184).toNat + 184 = STACK_MEM_HI.toNat := by decide
   exact entryPda_runsSame C check gate h small safe bounded
-    (fun x _ signer now a slot new p => declared_guarded (covers x) (declared signer now) sized cell (by omega)
-      a slot new p) dupErr owned
+    (fun x _ signer now a slot new p seedsIn => declared_guarded (covers x) (declared signer now) sized cell (by omega)
+      a slot new p (shown a slot new p) (fun _ h => Option.some.inj h ▸ seedsIn)) dupErr owned
 
 /-! ## A close behind the calls -/
 

@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.CpiSafe
 import LeanSVM.Compiler.CpiPriv
 import LeanSVM.Verify.CpiInvokeClear
+import LeanSVM.Verify.CpiSafeSeeds
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.Hygiene
@@ -21,7 +22,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslPdaE
 open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CpiSafe
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.MathSpecs
-open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Verify.DslCpiEffect
+open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Verify.DslCpiEffect LeanSVM.Verify.CpiSafeSeeds
 
 /-- An account of the input as a call reads it, by the runtime's record of it: the input has room for it and for
 what it may grow by, and its length now is at most that. -/
@@ -263,14 +264,15 @@ theorem seen_of_spec {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < AC
     (few : entries.length < 2 ^ 64) (metas : SpanVis priv metasPtr (entries.length * 16))
     (data : SpanVis priv ix.ptr ix.len.toNat) (programAt : InputAccount s program)
     (entriesAt : ∀ e ∈ entries, InputAccount s e.1) (viewsAt : ∀ a ∈ views, InputAccount s a)
-    (recorded : ∀ cs ∈ s.callerSlots, Slot cs) : Seen priv u.mem (call.inv u) := by
+    (recorded : ∀ cs ∈ s.callerSlots, Slot cs)
+    (seeds : SeedsSeen priv u.mem (call.inv u).seedsPtr (call.inv u).seedsLen) : Seen priv u.mem (call.inv u) := by
   have slotsAt : (call.inv u).callerSlots = s.callerSlots := wire.origDataLens
   have key : ∀ a : AccountView, InputAccount s a → SpanVis priv (AccountView.keyPtr a) 32 := fun a at_ => by
     obtain ⟨cs, _, high, _⟩ := at_.recorded
     have lo := at_.low
     have eq : (AccountView.keyPtr a).toNat = a.toNat + 8 := u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
     exact input_vis low (by omega) (by omega)
-  refine ⟨?_, ?_, ?_, fun m h => ?_, fun info h => ?_, fun info h => ?_, fun cs h => ?_⟩
+  refine ⟨?_, ?_, ?_, fun m h => ?_, fun info h => ?_, fun info h => ?_, fun cs h => ?_, seeds⟩
   · rw [wire.programPtr]
     exact key program programAt
   · rw [wire.dataPtr, wire.dataLen]
@@ -296,7 +298,8 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
     (below : w.stackSp.toNat + spec.ixReserve.toNat ≤ s.stackSp.toNat)
     (slotsKept : w.callerSlots = s.callerSlots)
     (input : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a)
-    (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat) :
+    (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat)
+    (seeds : SeedsKept w.stackSp w.mem groups count) :
     Handler.callBody spec p v slot new buf groups count { w with cpiHandler := guardHandler C w.cpiHandler } =
       withCpi (guardHandler C w.cpiHandler) (Handler.callBody spec p v slot new buf groups count w) := by
   have shape : Handler.callBody spec p v slot new buf groups count =
@@ -383,6 +386,7 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
   have reserveLt := spec.reserve.toNat_lt
   refine seen_of_spec (s := w) low spec' (metasPtr := w.stackSp - spec.reserve + 40) header.1 header.2 (by omega)
     (stackVis _ _ ?_ ?_) (stackVis _ _ ?_ ?_) (inW _ ready.program) metas views (fun cs h => ?_)
+    (seeds u.mem fun a high _ => spec'.above a high)
   · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
       have := w.stackSp.toNat_lt
       exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
@@ -401,7 +405,7 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
 theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
-    (signer : Option (CallSigner ι)) :
+    (signer : Option (CallSigner ι)) (shown : SignerShown p signer) :
     (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
         stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
           (CallSigner.withOpt signer p fun groups count => Handler.callBody spec p v slot new buf groups count))
@@ -461,7 +465,7 @@ theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     omega
   cases signer with
   | none =>
-    refine call_guarded covers sized ready buf 0 0 (by omega) ?_ slots tInput ?_
+    refine call_guarded covers sized ready buf 0 0 (by omega) ?_ slots tInput ?_ (SeedsKept.none _ _ _)
     · rw [sp]
       change buf.toNat + _ ≤ _
       omega
@@ -483,31 +487,34 @@ theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
         t'.stackSp.toNat ≤ STACK_MEM_HI.toNat := by omega
     obtain ⟨_, u', run', uSp, above, _⟩ := signer.write_spec p t' stackRoom
     rw [run'] at signed
-    obtain rfl : u' = u := (SvmStep.ok.inj signed).2
+    obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj signed
     have uNat : u'.stackSp.toNat = buf.toNat - signer.reserve.toNat := by
       rw [uSp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega)), tSp]
-    refine call_guarded covers sized ready buf group 1 (by omega) (by omega)
-      ((signer_write_quiet _ _).kept run' |>.2.trans slots) (fun a h => ?_) (by omega)
+    have kept := signer_kept signer p (s := t') (t := u') (by omega) (by omega) shown run'
+    refine call_guarded covers sized ready buf _ 1 (by omega) (by omega)
+      ((signer_write_quiet _ _).kept run' |>.2.trans slots) (fun a h => ?_) (by omega) kept
     exact (above a (by omega)).trans (tInput a h)
 
 theorem toAfter_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
-    (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s) :
+    (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
+    (shown : SignerShown p (CallSigner.ofSeeds (spec.signer v slot new))) :
     spec.toAfter v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
       withCpi (guardHandler C s.cpiHandler) (spec.toAfter v slot new p s) := by
   rw [Handler.toAfter_body_seeds spec p v slot new (by
     intro max h; rw [sized.declared] at h; cases h)]
-  exact guarded covers sized ready _
+  exact guarded covers sized ready _ shown
 
 theorem toAfterSigned_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {signer : PdaSigner ι} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β}
     {s : SvmState} (sized : Sized spec v slot new)
-    (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s) :
+    (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
+    (shown : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO) :
     spec.toAfterSigned signer v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
       withCpi (guardHandler C s.cpiHandler) (spec.toAfterSigned signer v slot new p s) := by
   rw [Handler.toAfterSigned_body spec signer p v slot new (by
     intro max h; rw [sized.declared] at h; cases h)]
-  exact guarded covers sized ready _
+  exact guarded covers sized ready _ shown
 
 end LeanSVM.Verify.CpiSafeBound
 

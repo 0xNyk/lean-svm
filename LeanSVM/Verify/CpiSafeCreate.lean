@@ -22,7 +22,7 @@ open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract Lea
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.CpiSafeRaw
 open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.Query LeanSVM.Verify.Handler
-open LeanSVM.Verify.MathSpecs LeanSVM.Verify.CpiSafePda LeanSVM.Verify.CpiSafeFrame
+open LeanSVM.Verify.MathSpecs LeanSVM.Verify.CpiSafePda LeanSVM.Verify.CpiSafeFrame LeanSVM.Verify.CpiSafeSeeds
 
 variable [GuardCode] {C : Clear}
 
@@ -78,7 +78,20 @@ private theorem transfer_same (covers : ∀ m inv, Seen cpiPriv m inv → C m in
   refine frame_same covers holds 200 (by decide) room
     (stores := fun buf => storeU32 (buf + 184) 0 2 >>= fun _ => storeU64 (buf + 184) 4 amount)
     (L := fun buf => CpiBufLayout.mk buf (buf + 40) (buf + 72) [(from_, 1, 1), (to_, 1, 0)] [from_, to_] 0 0)
-    (ix := fun buf => ⟨buf + 184, 12⟩) systemIn (fun buf nat => ?_) rest
+    (ix := fun buf => ⟨buf + 184, 12⟩) systemIn (fun buf nat => ?_) (fun buf nat => ?keeps)
+    (fun _ _ => SeedsKept.none _ _ _) rest
+  case keeps =>
+    have cellSmall : stackCell.toNat + 1 < 2 ^ 64 := by decide
+    have h200 : (200 : UInt64).toNat = 200 := rfl
+    have at_ : ∀ k : Nat, k ≤ 200 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
+      inside (n := 200) (by omega) le (by omega)
+    have a0 : (buf + 184 + 0).toNat = buf.toNat + 184 := by
+      rw [UInt64.add_zero]
+      exact at_ 184 (by decide)
+    have a188 : (buf + 184 + 4).toNat = buf.toNat + 188 := by
+      rw [UInt64.add_assoc]
+      exact at_ 188 (by decide)
+    exact (keeps_store32 (by omega) (by omega)).bind fun _ => keeps_store64 (by omega) (by omega)
   have h200 : (200 : UInt64).toNat = 200 := rfl
   have at_ : ∀ k : Nat, k ≤ 200 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
     inside (n := 200) (by omega) le (by omega)
@@ -114,6 +127,7 @@ private theorem transfer_same (covers : ∀ m inv, Seen cpiPriv m inv → C m in
 private theorem allocate_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system account : AccountView} {space : UInt64} {signers : Ptr}
     {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 128 ≤ s.stackSp.toNat)
+    (seeds : SeedsKept s.stackSp s.mem signers 1)
     (rest : ∀ w, Holds accs w → Lowered 128 s w → Same C next w) :
     Same C (cpiExecAllocate system account space signers >>= fun _ => next) s := by
   rw [allocate_eq]
@@ -122,7 +136,20 @@ private theorem allocate_same (covers : ∀ m inv, Seen cpiPriv m inv → C m in
   refine frame_same covers holds 128 (by decide) room
     (stores := fun buf => storeU32 (buf + 112) 0 8 >>= fun _ => storeU64 (buf + 112) 4 space)
     (L := fun buf => CpiBufLayout.mk buf (buf + 40) (buf + 56) [(account, 1, 1)] [account] signers 1)
-    (ix := fun buf => ⟨buf + 112, 12⟩) systemIn (fun buf nat => ?_) rest
+    (ix := fun buf => ⟨buf + 112, 12⟩) systemIn (fun buf nat => ?_) (fun buf nat => ?keeps)
+    (fun _ _ => seeds) rest
+  case keeps =>
+    have cellSmall : stackCell.toNat + 1 < 2 ^ 64 := by decide
+    have h128 : (128 : UInt64).toNat = 128 := rfl
+    have at_ : ∀ k : Nat, k ≤ 128 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
+      inside (n := 128) (by omega) le (by omega)
+    have a0 : (buf + 112 + 0).toNat = buf.toNat + 112 := by
+      rw [UInt64.add_zero]
+      exact at_ 112 (by decide)
+    have a116 : (buf + 112 + 4).toNat = buf.toNat + 116 := by
+      rw [UInt64.add_assoc]
+      exact at_ 116 (by decide)
+    exact (keeps_store32 (by omega) (by omega)).bind fun _ => keeps_store64 (by omega) (by omega)
   have h128 : (128 : UInt64).toNat = 128 := rfl
   have at_ : ∀ k : Nat, k ≤ 128 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
     inside (n := 128) (by omega) le (by omega)
@@ -154,6 +181,7 @@ private theorem allocate_same (covers : ∀ m inv, Seen cpiPriv m inv → C m in
 private theorem assign_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system account : AccountView} {owner signers : Ptr}
     {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 152 ≤ s.stackSp.toNat)
+    (seeds : SeedsKept s.stackSp s.mem signers 1)
     (rest : ∀ w, Holds accs w → Lowered 152 s w → Same C next w) :
     Same C (cpiExecAssign system account owner signers >>= fun _ => next) s := by
   rw [assign_eq]
@@ -162,7 +190,20 @@ private theorem assign_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
   refine frame_same covers holds 152 (by decide) room
     (stores := fun buf => storeU32 (buf + 112) 0 1 >>= fun _ => pubkeyCopy (buf + 112 + 4) owner)
     (L := fun buf => CpiBufLayout.mk buf (buf + 40) (buf + 56) [(account, 1, 1)] [account] signers 1)
-    (ix := fun buf => ⟨buf + 112, 36⟩) systemIn (fun buf nat => ?_) rest
+    (ix := fun buf => ⟨buf + 112, 36⟩) systemIn (fun buf nat => ?_) (fun buf nat => ?keeps)
+    (fun _ _ => seeds) rest
+  case keeps =>
+    have cellSmall : stackCell.toNat + 1 < 2 ^ 64 := by decide
+    have h152 : (152 : UInt64).toNat = 152 := rfl
+    have at_ : ∀ k : Nat, k ≤ 152 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
+      inside (n := 152) (by omega) le (by omega)
+    have a0 : (buf + 112 + 0).toNat = buf.toNat + 112 := by
+      rw [UInt64.add_zero]
+      exact at_ 112 (by decide)
+    have a116 : (buf + 112 + 4).toNat = buf.toNat + 116 := by
+      rw [UInt64.add_assoc]
+      exact at_ 116 (by decide)
+    exact (keeps_store32 (by omega) (by omega)).bind fun _ => keeps_copy (by omega)
   have h152 : (152 : UInt64).toNat = 152 := rfl
   have at_ : ∀ k : Nat, k ≤ 152 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
     inside (n := 152) (by omega) le (by omega)
@@ -215,6 +256,38 @@ private theorem rentMinimum_quiet (space : UInt64) (bound : space ≤ 10240) :
   · exact Quiet.pure _
   · exact (require_quiet _ _).bind fun _ => Quiet.pure _
 
+/-- The Rent sysvar is read into the frame below the caller's. -/
+private theorem rentMinimum_keeps {space v : UInt64} {bound : space ≤ 10240} {s t : SvmState}
+    (room : 32 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (aligned : s.stackSp.toNat % 8 = 0)
+    (run : rentMinimum space bound s = .ok v t) : ∀ x : Ptr, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x := by
+  intro x high
+  have h24 : (24 : UInt64).toNat = 24 := rfl
+  have gap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
+  have sp : (s.stackSp - 24).toNat = s.stackSp.toNat - 24 := by rw [u64_sub_toNat_noWrap (by omega), h24]
+  have nonzero : s.stackSp - 24 ≠ 0 := fun h => by
+    rw [h] at sp
+    change 0 = _ at sp
+    omega
+  unfold rentMinimum at run
+  obtain ⟨_, _, alloc, run⟩ := (bind_ok_iff ..).mp run
+  change SvmStep.ok (s.stackSp - 24) { s with stackSp := s.stackSp - 24 } = _ at alloc
+  cases alloc
+  obtain ⟨rc, u, rent, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨u', ran, -, -, -, -, -, mem⟩ :=
+    (sysGetRent_spec (s.stackSp - 24) { s with stackSp := s.stackSp - 24 }).2 nonzero (by omega) (by omega)
+  obtain ⟨-, rfl⟩ := SvmStep.ok.inj (ran.symm.trans rent)
+  have only : ∀ {α : Type} (act : SolanaM α), PureM act → ∀ a b c, act b = .ok a c → c = b :=
+    fun _ only a b c run => only b a c run
+  have same : t = u' := by
+    refine only _ ?_ _ _ _ run
+    refine (PureM.require _ _).bind fun _ => (PureM.loadU64 _ _).bind fun _ => (PureM.loadU64 _ _).bind fun _ =>
+      (PureM.require _ _).bind fun _ => ?_
+    split
+    · exact PureM.pure _
+    · exact (PureM.require _ _).bind fun _ => PureM.pure _
+  rw [same]
+  exact mem x (.inr (by omega))
+
 private theorem creatable_quiet (system payer target : AccountView) :
     CpiSafeBound.Quiet (requireCreatable system payer target) := by
   have flag : ∀ a, CpiSafeBound.Quiet (AccountView.isWritable a) := fun a => by
@@ -250,6 +323,7 @@ private theorem rent_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
     (small : space ≤ 10240) {next : SolanaM Unit} (systemIn : system ∈ accs) (payerIn : payer ∈ accs)
     (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 1000 ≤ s.stackSp.toNat) (top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (aligned : s.stackSp.toNat % 8 = 0)
+    (seeds : SeedsKept s.stackSp s.mem signers 1)
     (rest : ∀ w, Holds accs w → Lowered 504 s w → Same C next w) :
     Same C (allocateRentExempt system payer account owner space small signers >>= fun _ => next) s := by
   have shape : (allocateRentExempt system payer account owner space small signers >>= fun _ => next) =
@@ -278,6 +352,8 @@ private theorem rent_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
   have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   refine quiet_bind (rentMinimum_quiet _ _) fun lamports t rent slots => ?_
   obtain ⟨-, -, sp, -, mem⟩ := rentMinimum_ok small ⟨by omega, top⟩ aligned rent
+  have kept := rentMinimum_keeps ⟨by omega, top⟩ aligned rent
+  have lowT : Lowered 24 s t := ⟨by omega, by omega, fun x high _ => kept x high⟩
   have held1 : Holds accs t := holds.of_same (outside_stack mem) slots (by
     have := holds.stack
     omega)
@@ -289,21 +365,25 @@ private theorem rent_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
       Same C (cpiExecAllocate system account space signers >>= fun _ =>
         cpiExecAssign system account owner signers >>= fun _ => next) w := by
     intro w heldW low
-    unfold Lowered at low
-    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) fun w1 held1 low1 => ?_
-    unfold Lowered at low1
-    refine assign_same covers held1 systemIn accountIn (by (try rw [← hF]); omega) fun w2 held2 low2 => ?_
-    unfold Lowered at low2
-    exact rest w2 held2 (by unfold Lowered; omega)
+    have := low.1
+    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) (seeds_after seeds low)
+      fun w1 held1 low1 => ?_
+    have := low1.1
+    refine assign_same covers held1 systemIn accountIn (by (try rw [← hF]); omega)
+      (seeds_after (seeds_after seeds low) low1) fun w2 held2 low2 => ?_
+    exact rest w2 held2 ((low.trans (low1.trans low2)).mono (by omega))
   split
-  · refine transfer_same covers held1 systemIn payerIn accountIn (by (try rw [← hF]); omega) fun w heldW low => ?_
-    unfold Lowered at low
-    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) fun w1 heldW1 low1 => ?_
-    unfold Lowered at low1
-    refine assign_same covers heldW1 systemIn accountIn (by (try rw [← hF]); omega) fun w2 heldW2 low2 => ?_
-    unfold Lowered at low2
-    exact rest w2 heldW2 (by unfold Lowered; omega)
-  · exact calls _ held1 (by unfold Lowered; omega)
+  · have := lowT.1
+    refine transfer_same covers held1 systemIn payerIn accountIn (by (try rw [← hF]); omega) fun w heldW low => ?_
+    have low := lowT.trans low
+    have := low.1
+    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) (seeds_after seeds low)
+      fun w1 heldW1 low1 => ?_
+    have := low1.1
+    refine assign_same covers heldW1 systemIn accountIn (by (try rw [← hF]); omega)
+      (seeds_after (seeds_after seeds low) low1) fun w2 heldW2 low2 => ?_
+    exact rest w2 heldW2 ((low.trans (low1.trans low2)).mono (by omega))
+  · exact calls _ held1 (lowT.mono (by omega))
 
 /-! ## The token program's call -/
 
@@ -329,7 +409,20 @@ private theorem tokenInit_same (covers : ∀ m inv, Seen cpiPriv m inv → C m i
   refine frame_same covers holds 224 (by decide) room
     (stores := fun buf => storeU8 (buf + 184) 0 18 >>= fun _ => pubkeyCopy (buf + 184 + 1) owner)
     (L := fun buf => CpiBufLayout.mk buf (buf + 40) (buf + 72) [(account, 1, 0), (mint, 0, 0)] [account, mint] 0 0)
-    (ix := fun buf => ⟨buf + 184, 33⟩) tokenIn (fun buf nat => ?_) rest
+    (ix := fun buf => ⟨buf + 184, 33⟩) tokenIn (fun buf nat => ?_) (fun buf nat => ?keeps)
+    (fun _ _ => SeedsKept.none _ _ _) rest
+  case keeps =>
+    have cellSmall : stackCell.toNat + 1 < 2 ^ 64 := by decide
+    have h224 : (224 : UInt64).toNat = 224 := rfl
+    have at_ : ∀ k : Nat, k ≤ 224 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
+      inside (n := 224) (by omega) le (by omega)
+    have a0 : (buf + 184 + 0).toNat = buf.toNat + 184 := by
+      rw [UInt64.add_zero]
+      exact at_ 184 (by decide)
+    have a185 : (buf + 184 + 1).toNat = buf.toNat + 185 := by
+      rw [UInt64.add_assoc]
+      exact at_ 185 (by decide)
+    exact (keeps_store8 (by omega)).bind fun _ => keeps_copy (by omega)
   have h224 : (224 : UInt64).toNat = 224 := rfl
   have at_ : ∀ k : Nat, k ≤ 224 → (buf + UInt64.ofNat k).toNat = buf.toNat + k := fun k le =>
     inside (n := 224) (by omega) le (by omega)
@@ -370,6 +463,7 @@ private theorem create_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     (create : CreateCall ι α β) (signer : PdaSigner ι) (v : α) (slot : UInt64) (new : β) (p : Query.Cursor ι)
     {accs : List AccountView} {s : SvmState} (holds : Holds accs s) (systemIn : p.slot create.system ∈ accs)
     (payerIn : p.slot create.payer ∈ accs) (accountIn : p.slot create.address.account ∈ accs)
+    (above : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO)
     (top : s.stackSp = STACK_MEM_HI - 184) :
     Same C (create.run signer v slot new p >>= fun _ => pure ()) s := by
   have shape : (create.run signer v slot new p >>= fun _ => (pure () : SolanaM Unit)) =
@@ -403,6 +497,9 @@ private theorem create_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
       exact h.symm
     · cases required
   refine quiet_bind (signer_write_quiet (.checked signer) p) fun group t2 wrote slots2 => ?_
+  have groupKept := signer_write_kept signer p (s := t1) (t := t2) (by omega)
+    (by have : stackCell.toNat = H := by rw [hH]; rfl
+        omega) above wrote
   obtain ⟨frame, run, shape2, above⟩ := signer.write_frame p t1 ⟨by omega, by rw [← hH]; omega⟩
   have wrote' : signer.write p t1 = .ok group t2 := wrote
   rw [run] at wrote'
@@ -418,7 +515,7 @@ private theorem create_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
   have held2 : Holds accs frame := holds.of_same (fun a high => above a (by omega)) slots2 (by omega)
   have aligned : frame.stackSp.toNat % 8 = 0 := by
     rw [sp2, hi]
-  refine rent_same covers held2 create.small systemIn payerIn accountIn (by omega) (by omega) aligned
+  refine rent_same covers held2 create.small systemIn payerIn accountIn (by omega) (by omega) aligned groupKept
     fun w _ _ => ?_
   exact same_blind ((emit_blind_words _ _).bind fun _ => Blind.pure _) w
 
@@ -428,6 +525,7 @@ private theorem token_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
     {accs : List AccountView} {s : SvmState} (holds : Holds accs s) (systemIn : p.slot create.system ∈ accs)
     (payerIn : p.slot create.payer ∈ accs) (accountIn : p.slot create.address.account ∈ accs)
     (tokenIn : p.slot create.tokenProgram ∈ accs) (mintIn : p.slot create.mint ∈ accs)
+    (above : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO)
     (top : s.stackSp = STACK_MEM_HI - 184) :
     Same C (create.run signer p >>= fun _ => pure ()) s := by
   have shape : (create.run signer p >>= fun _ => (pure () : SolanaM Unit)) =
@@ -487,6 +585,9 @@ private theorem token_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
       (PureM.loadU64 _ _).bind fun _ => PureM.require _ _) _ _ ran4
   subst t4
   refine quiet_bind (signer_write_quiet (.checked signer) p) fun group t2 wrote slots2 => ?_
+  have groupKept := signer_write_kept signer p (s := t1) (t := t2) (by omega)
+    (by have : stackCell.toNat = H := by rw [hH]; rfl
+        omega) above wrote
   obtain ⟨frame, run, shape2, above⟩ := signer.write_frame p t1 ⟨by omega, by rw [← hH]; omega⟩
   have wrote' : signer.write p t1 = .ok group t2 := wrote
   rw [run] at wrote'
@@ -503,8 +604,8 @@ private theorem token_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
   have aligned : frame.stackSp.toNat % 8 = 0 := by
     rw [sp2, hi]
   refine rent_same covers held2 (by decide) systemIn payerIn accountIn (by omega) (by omega) aligned
-    fun w heldW low => ?_
-  unfold Lowered at low
+    groupKept fun w heldW low => ?_
+  have := low.1
   refine tokenInit_same covers heldW tokenIn accountIn mintIn (by omega) fun w' _ _ => ?_
   exact same_blind (Blind.pure _) w'
 
@@ -527,7 +628,7 @@ theorem createAccountEntry_runsSame (C : Input → Clear)
   unfold Handler.createAccountEntry
   refine signed_same new.address.gate (gateSafe_check new.address) new.owned
     (fun signer now p => ((h signer now).withStep (new.run signer)).run (Pure.pure now) p) small dupErr contract
-    fun specs ixLen w' validW slotsW stack count fresh _ signer now' => ?_
+    fun specs ixLen w' validW slotsW stack count fresh _ signer now' seedsIn => ?_
   have body := run_runsSame (C := C x) (top := STACK_MEM_HI - 184) (g := guardHandler (C x) w'.cpiHandler)
     ((h signer now').withStep (new.run signer)) (safe signer now') (bounded signer now') validW slotsW stack
     count fresh rfl now'
@@ -552,11 +653,11 @@ theorem createAccountEntry_runsSame (C : Input → Clear)
   | record create =>
     exact create_same (covers x) create signer a now' made _
       (accounts [create.system, create.payer, create.address.account]) (by simp) (by simp)
-      (by simp) standing.stack
+      (by simp) seedsIn standing.stack
   | token create =>
     exact token_same (covers x) create signer _
       (accounts [create.system, create.payer, create.address.account, create.tokenProgram, create.mint])
-      (by simp) (by simp) (by simp) (by simp) (by simp) standing.stack
+      (by simp) (by simp) (by simp) (by simp) (by simp) seedsIn standing.stack
 
 /-- **A creation runs the same under the guard**: `createEntry`, the case of a record. -/
 theorem createEntry_runsSame (C : Input → Clear)

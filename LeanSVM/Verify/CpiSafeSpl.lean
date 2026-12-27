@@ -14,6 +14,8 @@ set_option linter.unusedSectionVars false
 
 namespace LeanSVM.Verify.CpiSafeSpl
 
+open LeanSVM.Verify.CpiSafeSeeds LeanSVM.Verify.DslPdaExt
+
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CpiSafe
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.CompileProofs
@@ -78,6 +80,34 @@ private def seedStores (a4 : Ptr) (tag : UInt32) (seed : Ptr) (bump : UInt8) : S
   storeU64 (a4 + 40) 32 (a4 + 32 + 4) >>= fun _ => storeU64 (a4 + 40) 40 1 >>= fun _ =>
   storeU64 (a4 + 88) 0 (a4 + 40) >>= fun _ => storeU64 (a4 + 88) 8 3
 
+/-- The group that signs with the seeds behind the four pointers shows nothing private. -/
+private theorem seeds_kept {a4 seed : Ptr} {tag : UInt32} {bump : UInt8} {s t : SvmState}
+    (floor : AllocBound.frameTop callDepthCpi ≤ a4.toNat) (top : a4.toNat + 104 ≤ stackCell.toNat)
+    (low : ACC_MEM_LO.toNat ≤ seed.toNat) (fits : seed.toNat + 32 ≤ 2 ^ 64)
+    (run : seedStores a4 tag seed bump s = .ok () t) : SeedsKept a4 t.mem (a4 + 88) 1 := by
+  have cell : stackCell.toNat + 8 < 2 ^ 64 := by decide
+  have written : seedStores a4 tag seed bump s = .ok () (writeU64Table a4 40
+      [a4 + 32, 4, seed, 32, a4 + 36, 1, a4 + 40, 3] ((s.writeU32 (a4 + 32) tag).writeU8 (a4 + 36) bump)) := by
+    unfold seedStores
+    simp only [Bind.bind, SolanaM.bind, storeU64, storeU32, storeU8, rawStoreU64, rawStoreU32, rawStoreU8,
+      UInt64.add_zero, UInt64.add_assoc]
+    rfl
+  rw [written] at run
+  obtain ⟨-, rfl⟩ := SvmStep.ok.inj run
+  have at32 : (a4 + 32).toNat = a4.toNat + 32 := u64_add_ofNat_toNat_noWrap (k := 32) (by omega)
+  have at36 : (a4 + 36).toNat = a4.toNat + 36 := u64_add_ofNat_toNat_noWrap (k := 36) (by omega)
+  refine words_kept a4 40 (by decide) _ [(a4 + 32, 4), (seed, 32), (a4 + 36, 1)] _ 3 rfl rfl (by decide) floor
+    (by simp only [List.length_cons, List.length_nil]; omega) (fun i h => ?_) rfl rfl (fun e h => ?_)
+  · match i, h with
+    | 0, _ => exact ⟨rfl, rfl⟩
+    | 1, _ => exact ⟨rfl, rfl⟩
+    | 2, _ => exact ⟨rfl, rfl⟩
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with rfl | rfl | rfl
+    · exact shown_stack (by decide) (by omega) (by change (a4 + 32).toNat + 4 ≤ _; omega)
+    · exact shown_input (by decide) low fits
+    · exact shown_stack (by decide) (by omega) (by change (a4 + 36).toNat + 1 ≤ _; omega)
+
 private theorem transfer_eq (tokProg source mint dest authority : AccountView) (amount : UInt64) (decimals : UInt8) :
     CPI.tokenTransferChecked tokProg source mint dest authority amount decimals =
       (stackAlloc 32 >>= fun a4 =>
@@ -119,7 +149,8 @@ private theorem exec_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
     (destIn : dest ∈ accs) (authorityIn : authority ∈ accs)
     (r0 : s.readU64 (a4 + 0) = source) (r8 : s.readU64 (a4 + 8) = mint) (r16 : s.readU64 (a4 + 16) = dest)
     (r24 : s.readU64 (a4 + 24) = authority)
-    (room : AllocBound.frameTop callDepthCpi + 344 ≤ s.stackSp.toNat) :
+    (room : AllocBound.frameTop callDepthCpi + 344 ≤ s.stackSp.toNat)
+    (seeds : SeedsKept s.stackSp s.mem signers (if signers == 0 then 0 else 1)) :
     Same C (execText tokProg a4 amount decimals signers) s := by
   have load : ∀ (off v : Ptr) (next : Ptr → SolanaM Unit), s.readU64 (a4 + off) = v → Same C (next v) s →
       Same C (loadU64 a4 off >>= next) s := by
@@ -140,7 +171,22 @@ private theorem exec_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
     (L := fun buf => CpiBufLayout.mk buf (buf + 40) (buf + 104)
       [(source, 1, 0), (mint, 0, 0), (dest, 1, 0), (authority, 0, 1)] [source, mint, dest, authority] signers
       (if signers == 0 then 0 else 1))
-    (ix := fun buf => ⟨buf + 328, 10⟩) tokIn (fun buf nat => ?_) (fun _ _ _ => same_blind (Blind.pure _) _)
+    (ix := fun buf => ⟨buf + 328, 10⟩) tokIn (fun buf nat => ?_) (fun buf nat => ?keeps) (fun _ _ => seeds)
+    (fun _ _ _ => same_blind (Blind.pure _) _)
+  case keeps =>
+    have h344 : (344 : UInt64).toNat = 344 := rfl
+    have cellSmall : stackCell.toNat + 1 < 2 ^ 64 := by decide
+    have a328 : (buf + 328).toNat = buf.toNat + 328 := field (by change buf.toNat + 328 ≤ _; omega)
+    have data : ∀ k : UInt64, k.toNat ≤ 16 → (buf + 328 + k).toNat = buf.toNat + 328 + k.toNat := fun k le => by
+      rw [field (buf := buf + 328) (by omega), a328]
+    have d0 := data 0 (by decide)
+    have d1 := data 1 (by decide)
+    have d9 := data 9 (by decide)
+    have n0 : (0 : UInt64).toNat = 0 := rfl
+    have n1 : (1 : UInt64).toNat = 1 := rfl
+    have n9 : (9 : UInt64).toNat = 9 := rfl
+    exact (keeps_store8 (by omega)).bind fun _ => (keeps_store64 (by omega) (by omega)).bind fun _ =>
+      keeps_store8 (by omega)
   have h344 : (344 : UInt64).toNat = 344 := rfl
   have at_ : ∀ k : UInt64, k.toNat ≤ 344 → (buf + k).toNat = buf.toNat + k.toNat := fun k le =>
     field (by omega)
@@ -361,7 +407,7 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
         omega)
     have vSp : v.stackSp = a4 := stays.stack
     refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp [auth, SplAuthKind.acct])
-      r0 r8 r16 r24 (by rw [vSp, ← hF]; omega)
+      r0 r8 r16 r24 (by rw [vSp, ← hF]; omega) (by simpa using SeedsKept.none v.stackSp v.mem 0)
   | pda who tag seedAcct bump =>
     dsimp only
     rw [signed_eq]
@@ -387,9 +433,27 @@ theorem spl_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {n : Na
         change a4.toNat ≤ _
         omega)
     have wSp : w.stackSp = a4 := low.stack.trans stays.stack
+    have keyAt := standing.slots seedAcct
+    have keyNat : (AccountView.keyPtr (p.slot seedAcct)).toNat = (p.slot seedAcct).toNat + 8 := by
+      obtain ⟨_, _, high, _⟩ := keyAt.recorded
+      exact u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
+    have group : SeedsKept w.stackSp w.mem (a4 + 88) (if a4 + 88 == 0 then 0 else 1) := by
+      have room104 : a4.toNat + 104 ≤ stackCell.toNat := by
+        have := standing.stack
+        have := congrArg UInt64.toNat this
+        omega
+      have at88 : (a4 + 88).toNat = a4.toNat + 88 := field (by change a4.toNat + 88 ≤ _; omega)
+      have nonzero : (a4 + 88 == 0) = false := beq_false_of_ne fun h => by
+        rw [h] at at88
+        change 0 = _ at at88
+        omega
+      rw [nonzero, wSp]
+      obtain ⟨_, _, high, _⟩ := keyAt.recorded
+      have := keyAt.low
+      exact seeds_kept (by omega) (by omega) (by omega) (by omega) seeded
     refine exec_same covers held (by simp) (by simp) (by simp) (by simp) (by simp [auth, SplAuthKind.acct])
       ((kept 0 (by decide)).trans r0) ((kept 8 (by decide)).trans r8) ((kept 16 (by decide)).trans r16)
-      ((kept 24 (by decide)).trans r24) (by rw [wSp, ← hF]; omega)
+      ((kept 24 (by decide)).trans r24) (by rw [wSp, ← hF]; omega) group
 
 end LeanSVM.Verify.CpiSafeSpl
 

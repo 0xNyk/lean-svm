@@ -143,16 +143,18 @@ private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : Tact
   else if name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter then
     let sized ← sized
     closeWith goal
-      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfter_guardedAfter $covers $sized (by decide) (by decide) _) what
+      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfter_guardedAfter $covers $sized (by decide) (by decide) _
+        (by first | trivial | assumption)) what
   else if name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned then
     let sized ← sized
     closeWith goal
-      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfterSigned_guardedAfter $covers $sized (by decide) (by decide) _)
-      what
+      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfterSigned_guardedAfter $covers $sized (by decide) (by decide) _
+        (by assumption)) what
   else if name == ``LeanSVM.Verify.DslBoundCpiExt.invokeBoundExt then
     closeWith goal `(tactic| (
       refine LeanSVM.Verify.CpiSafeEntry.invoke_guardedAfter $covers (p := _) ?_ (by decide)
         (Nat.le_of_ble_eq_true rfl) (by decide) (Nat.le_of_ble_eq_true rfl) (by decide) (by decide)
+        (by first | trivial | assumption)
       repeat (refine Fin.cases ⟨_, rfl⟩ ?_)
       exact fun i => i.elim0)) what
   else if name == ``Bind.bind && (step'.appArg!.find? (·.isConstOf ``LeanSVM.Verify.Handler.closeTo)).isSome then
