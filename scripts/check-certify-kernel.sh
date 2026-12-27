@@ -19,7 +19,7 @@
 #      offsets 0 and 32 in the entry function and in a helper.
 set -euo pipefail
 
-lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
+lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb LeanSVM.Verify.CpiSafeTactic \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
