@@ -23,8 +23,8 @@ Solana is true. That is the part for a human.
   inside it.
 
 `lake exe lean-svm certify <Module> <Entry> --kernel-proof` writes a theorem `CertifiedElf` for the bytes of the `.so`
-and has the Lean kernel check it. It does so today for programs without calls to other programs. `--certify`
-alone runs checks while compiling and states no theorem about the program.
+and has the Lean kernel check it. It does so also for programs that call other programs, within the limits under
+"Not covered". `--certify` alone runs checks while compiling and states no theorem about the program.
 
 ## Then: what is assumed
 
@@ -77,7 +77,8 @@ Where the model differs from the chain:
 
 - A program that puts its account infos inside account data lets the called program rewrite the length that an info
   of a read-only account hands back. The model then accepts an account that grew by more than 10240 bytes
-  (`ElfCarriesTest`), which Solana should refuse (from reading, not run). So "it succeeds" needs `LengthsOk`.
+  (`ElfCarriesTest`). Solana refuses such a call, because the info's length lies in the input region (read in Agave, not
+  run); the model does not yet (`lean-svm#267`). So "it succeeds" needs `LengthsOk`.
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 

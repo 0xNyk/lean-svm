@@ -133,8 +133,8 @@ Run `#audit_check` / `#audit_report` in `<Prog>/Check.lean`:
 
 ### 2.5 The theorem about the ELF
 A program carries no text and no proof for it. `lake exe lean-svm certify <Module> <entry> --kernel-proof` writes and
-kernel-checks `CertifiedElf` for the `.so` (programs without calls to other programs); `build --certify` only runs the
-checks. `LeanSVM.Svm.Chain.ChainRefines` states the older binary-to-source theorem.
+kernel-checks `CertifiedElf` for the `.so` (calls to other programs within the limits that `AUDIT.md` names under "Not
+covered"); `build --certify` only runs the checks. `LeanSVM.Svm.Chain.ChainRefines` states the older binary-to-source theorem.
 
 Promises carry over with no text per program: `LeanSVM.Svm.elf_carries` turns `CertifiedElf` into `ElfCarries`, which
 gives the Lean word from the same word over the bytes (`ElfReached`, `ElfStepped`, `ElfLater`, `ElfInRow`,

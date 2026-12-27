@@ -151,8 +151,8 @@ What is **proved** and what is only **checked** differ between the two commands.
 - `lake exe lean-svm certify <Module> <entry> --kernel-proof` **writes the theorem** that puts them together for one
   program, and the Lean kernel checks it: `CertifiedElf suppliedElf entry`
   ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. Programs with `.rodata` get the
-  older `ChainRefines`. Today this covers programs without calls to other programs; a program with stack buffers may
-  call only the log, clock, rent and compute-unit syscalls.
+  older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
+  within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs.
 
 ### 1. Link-by-Link Chain
 
