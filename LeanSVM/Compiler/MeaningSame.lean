@@ -2363,7 +2363,8 @@ where
     if kept a && !t.hasAnyFVar (fun x => vars.any (·.fvarId! == x)) then go (.app e a) (i + 1) vars from'
     else withLocalDeclD `x t fun x => go (.app e x) (i + 1) (vars.push x) (from'.push a)
 
-partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := g.withContext do
+-- Each goal counts for itself. A count that began above would hold all the blocks below too.
+partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := withCurrHeartbeats <| g.withContext do
   checkSystem "svm_blocks"
   let t := (← instantiateMVars (← g.getType)).consumeMData
   let block? := t.isApp && match t.appArg!.getAppFn with
