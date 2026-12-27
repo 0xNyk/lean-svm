@@ -107,7 +107,7 @@ passes "$loop" "$loop.searchEntry" certifiedElf_so
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry"; do
   passes "${d%.*}" "$d" certifiedElf_so
   if grep -q "read-back not available" "$work/$d.log"; then
     echo "FAIL: $d was not read back"

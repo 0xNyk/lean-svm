@@ -302,6 +302,10 @@ theorem default32 : (default : UInt32) = 0 := rfl
 theorem default16 : (default : UInt16) = 0 := rfl
 theorem default8 : (default : UInt8) = 0 := rfl
 
+-- The compiled code has the `if`s that `max` and `min` are.
+theorem max64 (a b : UInt64) : max a b = if a ≤ b then b else a := rfl
+theorem min64 (a b : UInt64) : min a b = if a ≤ b then a else b := rfl
+
 theorem ite_known_true {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c = True) : (if c then x else y) = x :=
   ite_eq_left (of_eq_true h)
 
@@ -1098,7 +1102,8 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
   if a == b then return some (← mkEqRefl a)
   if let some (c, inst) := innerCondition? a <|> innerCondition? b then
     let splits + 1 := splits | return none
-    let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+    let given (positive : Bool) := if positive then c else mkNot c
+    let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (given positive) fun h => do
       let f ← factOf c h positive
       if let some wrong ← wrongNumbers? (known.push f) then
         return some (← mkLambdaFVars #[h] (← mkFalseElim (← mkEq a b) wrong))
@@ -1114,15 +1119,6 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
     let some wrong ← wrongNumbers? (known.push (← factOf e h false)) | return none
     return some (← mkAppOptM ``Classical.byContradiction #[e, ← mkLambdaFVars #[h] wrong])
 
-/-- `max` and `min` of words as the `if`s that they are. -/
-def withoutMax (e : Expr) : MetaM Expr := Meta.transform e (post := fun t => do
-  unless (t.isAppOfArity ``max 4 || t.isAppOfArity ``min 4) && (t.getArg! 0).isConstOf ``UInt64 do return .done t
-  let (a, b) := (t.getArg! 2, t.getArg! 3)
-  let c ← mkAppM ``LE.le #[a, b]
-  let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
-  let (x, y) := if t.isAppOf ``max then (b, a) else (a, b)
-  return .done (← app ``ite #[mkConst ``UInt64, c, inst, x, y]))
-
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
@@ -1133,7 +1129,8 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
   let given ← (← conditions).mapM fun f => do
-    if (f.cond.find? (constants.contains ·)).isNone || f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
+    if (f.cond.find? (constants.contains ·)).isNone then return f
+    if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
     let c ← settle #[] f.cond
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
@@ -1209,10 +1206,7 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
     let some i := inner (← mkEq l r) | do
       if ← isWord l then
-        let numbers ← mkEq (← withoutMax l) (← withoutMax r)
-        if let some h ← sameNumber? (← settledConditions) numbers.appFn!.appArg! numbers.appArg! then
-          g.assign (← mkExpectedTypeHint h (← mkEq l r))
-          return
+        if let some h ← sameNumber? (← settledConditions) l r then g.assign h; return
       closeOrFail g
     let c := i.getArg! 1
     let branch (positive : Bool) : SameM Expr := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
@@ -2212,7 +2206,7 @@ elab_rules : tactic
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
-      default64, default32, default16, default8,
+      default64, default32, default16, default8, max64, min64,
       ABI.nonDupMarker, mulPower, powerMul, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
     let mut thms := ctx.simpTheorems

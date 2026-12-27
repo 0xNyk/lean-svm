@@ -71,4 +71,30 @@ def noteEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 64 published
   storeU64 input 72 (if byTime then 1 else 0)
 
+/-- `last` moved towards `price`, by no more than `band`. -/
+@[inline] def towards (last price band : UInt64) : UInt64 :=
+  if last <= price then last + (if price - last < band then price - last else band)
+  else last - (if last - price < band then last - price else band)
+
+/-- How far two words are apart. -/
+@[inline] def distance (a b : UInt64) : UInt64 := (if b <= a then a - b else 0) + (if a <= b then b - a else 0)
+
+/-- A price that moves in steps and stays within limits, and a refusal that compares it again. The compiler makes four
+paths of the step, and each limit would double them. -/
+def bandEntry (input : Ptr) : SolanaM Unit := do
+  let price ← loadU64 input
+  let last ← loadU64 input 8
+  let band ← loadU64 input 16
+  let low ← loadU64 input 24
+  let high ← loadU64 input 32
+  SolanaM.require (0 < price) 4
+  let next := if last == 0 then price else towards last price band
+  let next := max low (min next high)
+  SolanaM.require (last == 0 || distance next price <= band) 5
+  let least ← loadU64 input 40
+  let most ← loadU64 input 48
+  storeU64 input 8 next
+  storeU64 input 40 (max (min least next) (min most (max least next)))
+  storeU64 input 48 (distance next price)
+
 end LeanSVM.Verify.MeaningJoinTest
