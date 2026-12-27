@@ -314,11 +314,21 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     (s!"{modName}_side{k}",
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
-  -- The chunk modules are the longest, so they are started first and the others fill in behind them.
+  -- A large step has a module to itself; the others share one module per job. The theorems of one module are
+  -- checked in turn: one of a large step takes many GB, and side by side they would add up.
+  let (large, small) := parts.steps.partition (·.large)
+  let shared := min jobs small.length
+  let groups := (large.map fun u => [u]) ++ (List.range shared).map fun k =>
+    small.zipIdx.filterMap fun (u, i) => if i % shared == k then some u else none
+  let stepMods := groups.zipIdx.map fun (units, k) =>
+    (s!"{modName}_steps{k}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "set_option Elab.async false\n\n" ++
+        "".intercalate (units.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ footer)
+  -- The step and chunk modules are the longest, so they are started first and the others fill in behind them.
   let own (needs : List String) (name body : String) :=
     let others := "".intercalate (needs.map fun n => s!"import {n}\n")
     (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
-  let beside := (chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
+  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
     (readBackModules modName meaning).map fun (name, needs, body) =>
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
