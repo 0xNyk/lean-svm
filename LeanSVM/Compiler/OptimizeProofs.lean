@@ -590,10 +590,10 @@ def filterArgsByLive (live : VReg → Bool) : List VReg → List VReg → List V
     if live p then a :: filterArgsByLive live ps as
     else filterArgsByLive live ps as
 
-/-- Filter terminator edge arguments using `blocks` and `live`. -/
-def filterTermByLive (blocks : List Block) (live : VReg → Bool) (t : Term) : Term :=
+/-- Filter terminator edge arguments using the block lookup `get` and `live`. -/
+def filterTermByLive (get : BlockId → Option Block) (live : VReg → Bool) (t : Term) : Term :=
   let filtEdge (tgt : BlockId) (args : Array VReg) : Array VReg :=
-    match findBlock? blocks tgt with
+    match get tgt with
     | some tb => (filterArgsByLive live tb.params.toList args.toList).toArray
     | none => args
   match t with
@@ -603,8 +603,8 @@ def filterTermByLive (blocks : List Block) (live : VReg → Bool) (t : Term) : T
   | .brCmpImm op l imm t ta e ea => .brCmpImm op l imm t (filtEdge t ta) e (filtEdge e ea)
   | other => other
 
-/-- `checkDceStep` with the set of live registers as a function. -/
-def checkDceStepWith (live : VReg → Bool) (f f' : Func) : Bool :=
+/-- `checkDceStep` with the block lookup of `f` and the set of live registers as functions. -/
+def checkDceStepWith (get : BlockId → Option Block) (live : VReg → Bool) (f f' : Func) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
@@ -614,16 +614,17 @@ def checkDceStepWith (live : VReg → Bool) (f f' : Func) : Bool :=
     (b'.params.toList == b.params.toList.filter (live ·)) &&
     decide (b'.stmts.toList = b.stmts.toList.filter (dceKeepStmtList live)) &&
     (b'.stmts.toList.all fun s => s.usedRegs.toList.all (live ·)) &&
-    decide (b'.term = filterTermByLive f.blocks.toList live b.term) &&
+    decide (b'.term = filterTermByLive get live b.term) &&
     (b'.term.usedRegs.toList.all (live ·))
 
 /-- Pure, total translation validator for `Optimize.dcePass` given candidate `live : List VReg`. -/
 def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
-  checkDceStepWith (natMask live).testBit f f'
+  checkDceStepWith (blockTable f.blocks.toList).get (natMask live).testBit f f'
 
 theorem checkDceStep_eq (f f' : Func) (live : List VReg) :
-    checkDceStep f f' live = checkDceStepWith (fun v => live.contains v) f f' := by
-  rw [checkDceStep, testBit_natMask]
+    checkDceStep f f' live =
+      checkDceStepWith (findBlock? f.blocks.toList) (fun v => live.contains v) f f' := by
+  rw [checkDceStep, testBit_natMask, funext (blockTable_get f.blocks.toList)]
 
 private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEffect = false)
     (st : IRState) :
@@ -1102,8 +1103,8 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
 private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VReg)
     (t : Term) (st1 st2 : IRState)
     (hAgree : VRegsAgreeOn live st1 st2)
-    (hUses : ∀ u ∈ (filterTermByLive blocks live.contains t).usedRegs.toList, u ∈ live) :
-    match evalIRTerm t st1, evalIRTerm (filterTermByLive blocks live.contains t) st2 with
+    (hUses : ∀ u ∈ (filterTermByLive (findBlock? blocks) live.contains t).usedRegs.toList, u ∈ live) :
+    match evalIRTerm t st1, evalIRTerm (filterTermByLive (findBlock? blocks) live.contains t) st2 with
     | .ret v1, .ret v2 => v1 = v2
     | .trap, .trap => True
     | .retTagWord a1 b1, .retTagWord a2 b2 => a1 = a2 ∧ b1 = b2
@@ -1203,7 +1204,7 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
           intro s hs u hu
           rw [← hBStmts] at hs
           exact List.contains_iff_mem.mp (hSUses s hs u hu)
-        have hTUses' : ∀ u ∈ (filterTermByLive f.blocks.toList live.contains b1.term).usedRegs.toList, u ∈ live := by
+        have hTUses' : ∀ u ∈ (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term).usedRegs.toList, u ∈ live := by
           intro u hu
           rw [← hBTerm] at hu
           exact List.contains_iff_mem.mp (hTUses u hu)
@@ -1225,22 +1226,22 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
           cases hT1 : evalIRTerm b1.term st1a with
           | retTagWord a b =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term) st2a with
             | retTagWord c d => rw [hT2] at hTermSim; obtain ⟨rfl, rfl⟩ := hTermSim; rw [hAgreeA.1]
             | ret _ | trap | jump _ _ => rw [hT2] at hTermSim; cases hTermSim
           | ret v1 =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term) st2a with
             | ret v2 => rw [hT2] at hTermSim; rw [hTermSim, hAgreeA.1]
             | trap | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | trap =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term) st2a with
             | trap => rfl
             | ret _ | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | jump tgt1 a1 =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term) st2a with
             | ret _ | trap | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
             | jump tgt2 a2 =>
               rw [hT2] at hTermSim
@@ -1632,13 +1633,13 @@ def isSharedRetBlock (b : Block) : Bool :=
   | _, _ => false
 
 /-- Check a single terminal target pair `(t, a) ↦ (t', a')` after forwarding resolution. -/
-def checkCfgTarget (bs1 bs2 : List Block) (dead : List VReg)
+def checkCfgTarget (get1 get2 : BlockId → Option Block) (dead : VReg → Bool)
     (t : BlockId) (a : Array VReg) (t' : BlockId) (a' : Array VReg) : Bool :=
-  if t == t' && a == a' && (findBlock? bs1 t).isSome && (findBlock? bs2 t').isSome &&
-     a.toList.all (fun u => !dead.contains u) then
+  if t == t' && a == a' && (get1 t).isSome && (get2 t').isSome &&
+     a.toList.all (fun u => !dead u) then
     true
   else
-    match findBlock? bs1 t, findBlock? bs2 t' with
+    match get1 t, get2 t' with
     | some b1, some b2 =>
       if a.isEmpty && a'.isEmpty then
         match isConstRetBlock b1, isConstRetBlock b2 with
@@ -1646,19 +1647,19 @@ def checkCfgTarget (bs1 bs2 : List Block) (dead : List VReg)
         | _, _ => false
       else if a.isEmpty && isSharedRetBlock b2 then
         match isVarRetBlock b1 with
-        | some rv => !dead.contains rv && decide (a' = #[rv])
+        | some rv => !dead rv && decide (a' = #[rv])
         | none => false
       else false
     | _, _ => false
 
-/-- Check an edge `(t, a) ↦ (t', a')` modulo up to `fuel` trivial forwarding hops in `bs1`. -/
-def checkFwdChain (bs1 bs2 : List Block) (dead : List VReg) :
+/-- Check an edge `(t, a) ↦ (t', a')` modulo up to `fuel` trivial forwarding hops in the source. -/
+def checkFwdChain (get1 get2 : BlockId → Option Block) (dead : VReg → Bool) :
     Nat → BlockId → Array VReg → BlockId → Array VReg → Bool
-  | 0, t, a, t', a' => checkCfgTarget bs1 bs2 dead t a t' a'
+  | 0, t, a, t', a' => checkCfgTarget get1 get2 dead t a t' a'
   | n + 1, t, a, t', a' =>
-    if checkCfgTarget bs1 bs2 dead t a t' a' then true
+    if checkCfgTarget get1 get2 dead t a t' a' then true
     else
-      match findBlock? bs1 t with
+      match get1 t with
       | some bk =>
         match bk.term with
         | .jmp nxt nArgs =>
@@ -1666,54 +1667,66 @@ def checkFwdChain (bs1 bs2 : List Block) (dead : List VReg) :
           decide (nArgs = bk.params) &&
           listNoDup bk.params.toList &&
           (a.size == bk.params.size) &&
-          bk.params.toList.all (dead.contains ·) &&
-          checkFwdChain bs1 bs2 dead n nxt a t' a'
+          bk.params.toList.all (dead ·) &&
+          checkFwdChain get1 get2 dead n nxt a t' a'
         | _ => false
       | none => false
 
 /-- Check terminator correspondence for `cfgCleanupPass`. -/
-def checkCfgTerm (bs1 bs2 : List Block) (dead : List VReg) (t1 t2 : Term) : Bool :=
+def checkCfgTerm (get1 get2 : BlockId → Option Block) (dead : VReg → Bool) (t1 t2 : Term) : Bool :=
   match t1, t2 with
-  | .ret v1, .ret v2 => v1 == v2 && !dead.contains v1
-  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2 && !dead.contains t1 && !dead.contains w1
+  | .ret v1, .ret v2 => v1 == v2 && !dead v1
+  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2 && !dead t1 && !dead w1
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
-    checkFwdChain bs1 bs2 dead 16 tgt1 a1 tgt2 a2
+    checkFwdChain get1 get2 dead 16 tgt1 a1 tgt2 a2
   | .br c1 t1 ta1 e1 ea1, .br c2 t2 ta2 e2 ea2 =>
-    c1 == c2 && !dead.contains c1 &&
-    checkFwdChain bs1 bs2 dead 16 t1 ta1 t2 ta2 &&
-    checkFwdChain bs1 bs2 dead 16 e1 ea1 e2 ea2
+    c1 == c2 && !dead c1 &&
+    checkFwdChain get1 get2 dead 16 t1 ta1 t2 ta2 &&
+    checkFwdChain get1 get2 dead 16 e1 ea1 e2 ea2
   | .brCmp op1 l1 r1 t1 ta1 e1 ea1, .brCmp op2 l2 r2 t2 ta2 e2 ea2 =>
-    decide (op1 = op2) && l1 == l2 && r1 == r2 && !dead.contains l1 && !dead.contains r1 &&
-    checkFwdChain bs1 bs2 dead 16 t1 ta1 t2 ta2 &&
-    checkFwdChain bs1 bs2 dead 16 e1 ea1 e2 ea2
+    decide (op1 = op2) && l1 == l2 && r1 == r2 && !dead l1 && !dead r1 &&
+    checkFwdChain get1 get2 dead 16 t1 ta1 t2 ta2 &&
+    checkFwdChain get1 get2 dead 16 e1 ea1 e2 ea2
   | .brCmpImm op1 l1 i1 t1 ta1 e1 ea1, .brCmpImm op2 l2 i2 t2 ta2 e2 ea2 =>
-    decide (op1 = op2) && l1 == l2 && i1 == i2 && !dead.contains l1 &&
-    checkFwdChain bs1 bs2 dead 16 t1 ta1 t2 ta2 &&
-    checkFwdChain bs1 bs2 dead 16 e1 ea1 e2 ea2
+    decide (op1 = op2) && l1 == l2 && i1 == i2 && !dead l1 &&
+    checkFwdChain get1 get2 dead 16 t1 ta1 t2 ta2 &&
+    checkFwdChain get1 get2 dead 16 e1 ea1 e2 ea2
   | _, _ => false
 
-example : checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
-    checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 2) = false ∧
-    checkCfgTerm [] [] [1] (.retTagWord 0 1) (.retTagWord 0 1) = false := by
+example : checkCfgTerm (findBlock? []) (findBlock? []) [].contains (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkCfgTerm (findBlock? []) (findBlock? []) [].contains (.retTagWord 0 1) (.retTagWord 0 2) = false ∧
+    checkCfgTerm (findBlock? []) (findBlock? []) [1].contains (.retTagWord 0 1) (.retTagWord 0 1) = false := by
   decide
 
-/-- Pure, total translation validator for `Optimize.cfgCleanupPass` given candidate `dead : List VReg`. -/
-def checkCfgCleanupStep (f f' : Func) (dead : List VReg) : Bool :=
+/-- `checkCfgCleanupStep` with the block lookups of `f` and `f'` and the dead set as functions. -/
+def checkCfgCleanupStepWith (get1 get2 : BlockId → Option Block) (dead : VReg → Bool) (f f' : Func) :
+    Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
-  (findBlock? f.blocks.toList 0).isSome &&
-  (findBlock? f'.blocks.toList 0).isSome &&
+  (get1 0).isSome &&
+  (get2 0).isSome &&
   f'.blocks.toList.all fun b' =>
-    match findBlock? f.blocks.toList b'.id with
+    match get1 b'.id with
     | some b =>
       (b.params == b'.params) &&
       decide (b.stmts = b'.stmts) &&
-      b'.stmts.toList.all (fun s => s.usedRegs.toList.all (fun u => !dead.contains u)) &&
-      checkCfgTerm f.blocks.toList f'.blocks.toList dead b.term b'.term
+      b'.stmts.toList.all (fun s => s.usedRegs.toList.all (fun u => !dead u)) &&
+      checkCfgTerm get1 get2 dead b.term b'.term
     | none =>
       (b'.id != 0) && isSharedRetBlock b'
+
+/-- Pure, total translation validator for `Optimize.cfgCleanupPass` given candidate `dead : List VReg`. -/
+def checkCfgCleanupStep (f f' : Func) (dead : List VReg) : Bool :=
+  checkCfgCleanupStepWith (blockTable f.blocks.toList).get (blockTable f'.blocks.toList).get
+    (natMask dead).testBit f f'
+
+theorem checkCfgCleanupStep_eq (f f' : Func) (dead : List VReg) :
+    checkCfgCleanupStep f f' dead = checkCfgCleanupStepWith (findBlock? f.blocks.toList)
+      (findBlock? f'.blocks.toList) (fun v => dead.contains v) f f' := by
+  rw [checkCfgCleanupStep, testBit_natMask, funext (blockTable_get f.blocks.toList),
+    funext (blockTable_get f'.blocks.toList)]
 
 private theorem eval_constRetBlock {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : Func)
     (bid : BlockId) (b : Block) (cv : UInt64) (st : IRState) (env : σ)
@@ -1815,7 +1828,7 @@ private theorem eval_sharedRetBlock {σ : Type} (P : Program) (sys : IRSyscallSe
 theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (dead : List VReg)
     (hCheck : checkCfgCleanupStep f f' dead = true) :
     FuncSameProgEquiv sys f f' := by
-  unfold checkCfgCleanupStep at hCheck
+  rw [checkCfgCleanupStep_eq] at hCheck; unfold checkCfgCleanupStepWith at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCheck
   rcases hCheck with ⟨⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, h01⟩, h02⟩, hBlks'⟩
   have hMatchPair : ∀ (bid : BlockId) (b1 b2 : Block),
@@ -1823,7 +1836,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       findBlock? f'.blocks.toList bid = some b2 →
       b1.params = b2.params ∧ b1.stmts = b2.stmts ∧
       (∀ s ∈ b2.stmts.toList, ∀ u ∈ s.usedRegs.toList, u ∉ dead) ∧
-      checkCfgTerm f.blocks.toList f'.blocks.toList dead b1.term b2.term = true := by
+      checkCfgTerm (findBlock? f.blocks.toList) (findBlock? f'.blocks.toList) dead.contains b1.term b2.term = true := by
     intro bid b1 b2 hf1 hf2
     have hb2Mem : b2 ∈ f'.blocks.toList := List.mem_of_find?_eq_some hf2
     have hb2Id : b2.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf2)
@@ -1836,7 +1849,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
   -- Helper: stepping across `checkFwdChain` in the forward (`f → f'`) direction
   have hFwdForward : ∀ (P : Program) (depth : Nat) (t t' : BlockId) (a a' : Array VReg)
       (vs : List UInt64) (st1 st2 : IRState) (env : σ) (k : Nat) (o : IREnd σ), o ≠ .stuck →
-      checkFwdChain f.blocks.toList f'.blocks.toList dead depth t a t' a' = true →
+      checkFwdChain (findBlock? f.blocks.toList) (findBlock? f'.blocks.toList) dead.contains depth t a t' a' = true →
       VRegsAgreeOutside dead st1 st2 →
       vs.length = a.size →
       ((∀ u ∈ a.toList, u ∉ dead) → vs = a.toList.map st2.vregs) →
@@ -2005,7 +2018,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
   -- Helper: stepping across `checkFwdChain` in the backward (`f' → f`) direction
   have hFwdBackward : ∀ (P : Program) (depth : Nat) (t t' : BlockId) (a a' : Array VReg)
       (vs : List UInt64) (st1 st2 : IRState) (env : σ) (k : Nat) (o : IREnd σ), o ≠ .stuck →
-      checkFwdChain f.blocks.toList f'.blocks.toList dead depth t a t' a' = true →
+      checkFwdChain (findBlock? f.blocks.toList) (findBlock? f'.blocks.toList) dead.contains depth t a t' a' = true →
       VRegsAgreeOutside dead st1 st2 →
       vs.length = a.size →
       ((∀ u ∈ a.toList, u ∉ dead) → vs = a.toList.map st2.vregs) →
@@ -2165,14 +2178,14 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
             rw [hTm] at hCh; cases hCh
   -- Helper: terminator evaluation correspondence for `checkCfgTerm`
   have hTermSim : ∀ (t1 t2 : Term) (st1 st2 : IRState),
-      checkCfgTerm f.blocks.toList f'.blocks.toList dead t1 t2 = true →
+      checkCfgTerm (findBlock? f.blocks.toList) (findBlock? f'.blocks.toList) dead.contains t1 t2 = true →
       VRegsAgreeOutside dead st1 st2 →
       match evalIRTerm t1 st1, evalIRTerm t2 st2 with
       | .ret v1, .ret v2 => v1 = v2
       | .retTagWord t1 w1, .retTagWord t2 w2 => t1 = t2 ∧ w1 = w2
       | .trap, .trap => True
       | .jump tgt1 a1, .jump tgt2 a2 =>
-          checkFwdChain f.blocks.toList f'.blocks.toList dead 16 tgt1 a1 tgt2 a2 = true
+          checkFwdChain (findBlock? f.blocks.toList) (findBlock? f'.blocks.toList) dead.contains 16 tgt1 a1 tgt2 a2 = true
       | _, _ => False := by
     intro t1 t2 st1 st2 hT hAg
     cases t1 with
@@ -2478,11 +2491,11 @@ def isDispatchBlock (b : Block) : Option (VReg × CmpOp × Int32 × BlockId × B
 
 /-- Check that a single outgoing edge `(t1, a1) ↦ (t2, a2)` is either unchanged or Rule-1
     constant-threaded through a verified dispatch block. -/
-def checkJtEdge (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams : List VReg)
+def checkJtEdge (get : BlockId → Option Block) (endCs : List (VReg × UInt64)) (dParams : List VReg)
     (t1 : BlockId) (a1 : Array VReg) (t2 : BlockId) (a2 : Array VReg) : Bool :=
   if t1 == t2 && a1 == a2 then true
   else
-    match a1.toList, a2.toList, findBlock? blocks t1 with
+    match a1.toList, a2.toList, get t1 with
     | [arg], [], some tb =>
       match isDispatchBlock tb with
       | some (p, op, imm, tBlk, eBlk) =>
@@ -2493,16 +2506,16 @@ def checkJtEdge (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     | _, _, _ => false
 
 /-- Check terminator rewrite for `jumpThreadPass` (unchanged, Rule 1 const edge, or Rule 2 jmp-to-dispatch). -/
-def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams : List VReg)
+def checkJtTerm (get : BlockId → Option Block) (endCs : List (VReg × UInt64)) (dParams : List VReg)
     (blkId : BlockId) (t1 t2 : Term) : Bool :=
   match t1, t2 with
   | .ret v1, .ret v2 => v1 == v2
   | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
-    checkJtEdge blocks endCs dParams tgt1 a1 tgt2 a2
+    checkJtEdge get endCs dParams tgt1 a1 tgt2 a2
   | .jmp tgt1 a1, .brCmpImm op2 l2 imm2 tBlk2 ta2 eBlk2 ea2 =>
-    match a1.toList, findBlock? blocks tgt1 with
+    match a1.toList, get tgt1 with
     | [arg], some tb =>
       tgt1 != blkId &&
       match isDispatchBlock tb with
@@ -2514,26 +2527,25 @@ def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     | _, _ => false
   | .br c1 t1 ta1 e1 ea1, .br c2 t2 ta2 e2 ea2 =>
     c1 == c2 &&
-    checkJtEdge blocks endCs dParams t1 ta1 t2 ta2 &&
-    checkJtEdge blocks endCs dParams e1 ea1 e2 ea2
+    checkJtEdge get endCs dParams t1 ta1 t2 ta2 &&
+    checkJtEdge get endCs dParams e1 ea1 e2 ea2
   | .brCmp op1 l1 r1 t1 ta1 e1 ea1, .brCmp op2 l2 r2 t2 ta2 e2 ea2 =>
     decide (op1 = op2) && l1 == l2 && r1 == r2 &&
-    checkJtEdge blocks endCs dParams t1 ta1 t2 ta2 &&
-    checkJtEdge blocks endCs dParams e1 ea1 e2 ea2
+    checkJtEdge get endCs dParams t1 ta1 t2 ta2 &&
+    checkJtEdge get endCs dParams e1 ea1 e2 ea2
   | .brCmpImm op1 l1 i1 t1 ta1 e1 ea1, .brCmpImm op2 l2 i2 t2 ta2 e2 ea2 =>
     decide (op1 = op2) && l1 == l2 && i1 == i2 &&
-    checkJtEdge blocks endCs dParams t1 ta1 t2 ta2 &&
-    checkJtEdge blocks endCs dParams e1 ea1 e2 ea2
+    checkJtEdge get endCs dParams t1 ta1 t2 ta2 &&
+    checkJtEdge get endCs dParams e1 ea1 e2 ea2
   | _, _ => false
 
-example : checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
-    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 1 1) = false ∧
-    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.ret 0) = false := by
+example : checkJtTerm (findBlock? []) [] [] 0 (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkJtTerm (findBlock? []) [] [] 0 (.retTagWord 0 1) (.retTagWord 1 1) = false ∧
+    checkJtTerm (findBlock? []) [] [] 0 (.retTagWord 0 1) (.ret 0) = false := by
   decide
 
-/-- Pure, total translation validator for `Optimize.jumpThreadPass` given candidate per-block
-    constant invariant `constMap` and dispatch-parameter list `dParams`. -/
-def checkJumpThreadStep (f f' : Func)
+/-- `checkJumpThreadStep` with the block lookup of `f` as a function. -/
+def checkJumpThreadStepWith (get : BlockId → Option Block) (f f' : Func)
     (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
@@ -2550,10 +2562,22 @@ def checkJumpThreadStep (f f' : Func)
     b.term.usedRegs.toList.all (fun u => !dParams.contains u || b.params.contains u) &&
     -- Constant invariant is inductive on all edges of `b.term`
     b.term.edges.all (fun (tgt, args) =>
-      match findBlock? f.blocks.toList tgt with
+      match get tgt with
       | some tb => checkConstEdge endCs tb.params.toList args.toList (lookupConsts constMap tgt)
       | none => false) &&
-    checkJtTerm f.blocks.toList endCs dParams b.id b.term b'.term
+    checkJtTerm get endCs dParams b.id b.term b'.term
+
+/-- Pure, total translation validator for `Optimize.jumpThreadPass` given candidate per-block
+    constant invariant `constMap` and dispatch-parameter list `dParams`. -/
+def checkJumpThreadStep (f f' : Func)
+    (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) : Bool :=
+  checkJumpThreadStepWith (blockTable f.blocks.toList).get f f' constMap dParams
+
+theorem checkJumpThreadStep_eq (f f' : Func)
+    (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg) :
+    checkJumpThreadStep f f' constMap dParams =
+      checkJumpThreadStepWith (findBlock? f.blocks.toList) f f' constMap dParams := by
+  rw [checkJumpThreadStep, funext (blockTable_get f.blocks.toList)]
 
 private theorem constsHas_sound (cs : List (VReg × UInt64)) (st : IRState) (r : VReg) (v : UInt64)
     (hSat : StSatisfiesConsts cs st) (hHas : constsHas cs r v = true) :
@@ -2875,7 +2899,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
     (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg)
     (hCheck : checkJumpThreadStep f f' constMap dParams = true) :
     FuncSameProgEquiv sys f f' := by
-  unfold checkJumpThreadStep at hCheck
+  rw [checkJumpThreadStep_eq] at hCheck; unfold checkJumpThreadStepWith at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCheck
   rcases hCheck with ⟨⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, hSz⟩, h0Cs⟩, hBlks⟩
   have hLen : f.blocks.toList.length = f'.blocks.toList.length := by simpa using hSz
@@ -2937,7 +2961,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       (∀ tgt args, (tgt, args) ∈ b1.term.edges →
         ∃ tb, findBlock? f.blocks.toList tgt = some tb ∧
               checkConstEdge endCs tb.params.toList args.toList (lookupConsts constMap tgt) = true) ∧
-      checkJtTerm f.blocks.toList endCs dParams bid b1.term b2.term = true := by
+      checkJtTerm (findBlock? f.blocks.toList) endCs dParams bid b1.term b2.term = true := by
     intro bid b1 b2 hMem hf1
     have hId1 : b1.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf1)
     have hP := hBlks (b1, b2) hMem
@@ -2955,7 +2979,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
   have hEdgeForward : ∀ (P : Program) (b1 : Block) (endCs : List (VReg × UInt64))
       (t1 t2 : BlockId) (a1 a2 : Array VReg) (st1 st2 : IRState) (env : σ) (k : Nat)
       (o : IREnd σ), o ≠ .stuck →
-      checkJtEdge f.blocks.toList endCs dParams t1 a1 t2 a2 = true →
+      checkJtEdge (findBlock? f.blocks.toList) endCs dParams t1 a1 t2 a2 = true →
       VRegsAgreeOutside (deadFor b1) st1 st2 →
       StSatisfiesConsts endCs st1 →
       (∀ u ∈ a1.toList, u ∉ deadFor b1) →
@@ -3124,7 +3148,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
   have hEdgeBackward : ∀ (P : Program) (b1 : Block) (endCs : List (VReg × UInt64))
       (t1 t2 : BlockId) (a1 a2 : Array VReg) (st1 st2 : IRState) (env : σ) (k : Nat)
       (o : IREnd σ), o ≠ .stuck →
-      checkJtEdge f.blocks.toList endCs dParams t1 a1 t2 a2 = true →
+      checkJtEdge (findBlock? f.blocks.toList) endCs dParams t1 a1 t2 a2 = true →
       VRegsAgreeOutside (deadFor b1) st1 st2 →
       StSatisfiesConsts endCs st1 →
       (∀ u ∈ a1.toList, u ∉ deadFor b1) →
@@ -3314,7 +3338,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
             dsimp only at hRun
             have hSatA := stepConstsStmts_runIRStmts P sys k b1.stmts.toList (lookupConsts constMap bid) st1 st1a env env1 hSat hS1
             have finishJump : ∀ (t1 t2 : BlockId) (a1 a2 : Array VReg),
-                checkJtEdge f.blocks.toList (stepConstsStmts (lookupConsts constMap bid) b1.stmts.toList) dParams t1 a1 t2 a2 = true →
+                checkJtEdge (findBlock? f.blocks.toList) (stepConstsStmts (lookupConsts constMap bid) b1.stmts.toList) dParams t1 a1 t2 a2 = true →
                 (∀ u ∈ a1.toList, u ∉ deadFor b1) →
                 (t1, a1) ∈ b1.term.edges →
                 (match findBlock? f.blocks.toList t1 with
@@ -3604,7 +3628,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
             dsimp only at hRun
             have hSatA := stepConstsStmts_runIRStmts P sys k b1.stmts.toList (lookupConsts constMap bid) st1 st1a env env1 hSat hS1
             have finishJump : ∀ (t1 t2 : BlockId) (a1 a2 : Array VReg),
-                checkJtEdge f.blocks.toList (stepConstsStmts (lookupConsts constMap bid) b1.stmts.toList) dParams t1 a1 t2 a2 = true →
+                checkJtEdge (findBlock? f.blocks.toList) (stepConstsStmts (lookupConsts constMap bid) b1.stmts.toList) dParams t1 a1 t2 a2 = true →
                 (∀ u ∈ a1.toList, u ∉ deadFor b1) →
                 (t1, a1) ∈ b1.term.edges →
                 (match findBlock? f'.blocks.toList t2 with

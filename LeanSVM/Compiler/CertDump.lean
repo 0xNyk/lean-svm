@@ -387,7 +387,7 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String × String
         piece := (maskRanges st.before m).map fun ranges =>
           { num, before, after, cert := mask, blocks := st.before.blocks.size, ranges }
       data := data ++ s!"def {name} : _root_.LeanSVM.Compiler.OptStep × " ++
-        "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert :=\n" ++
+        "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert := data_term%\n" ++
         s!"  ⟨⟨{fmtCompact 4 (reprStr st.kind)}, {before}, {after}⟩,\n  {certText}⟩\n\n"
       traceSteps := traceSteps.push { name, data, pieces := piece }
       names := names.push name

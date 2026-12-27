@@ -28,6 +28,7 @@ import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.RegAlloc
 import LeanSVM.Compiler.CodeGen
+import LeanSVM.Compiler.NatTrie
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -122,9 +123,53 @@ def stmtImmWellFormed : Stmt → Bool
   | .alloc _ size => 0 ≤ size.toInt && size.toInt % 8 == 0
   | _ => true
 
+open OptimizeProofs (NatTrie)
+
 /-- Pure lookup of a block by `BlockId` in a block list. -/
 def findBlock? (blocks : List Block) (bid : BlockId) : Option Block :=
   blocks.find? (fun b => b.id == bid)
+
+/-- The blocks by their numbers, so that the kernel finds one without walking the list. From the right,
+so that the first block of a number stays, as in `findBlock?`. -/
+def blockTable (blocks : List Block) : OptimizeProofs.NatTrie Block :=
+  blocks.foldr (fun b t => t.insert b (b.id + 1) b.id) .leaf
+
+private theorem get_insert {α : Type} (x : α) (fuel k : Nat) (t : OptimizeProofs.NatTrie α) (j : Nat)
+    (hk : k < fuel) : (t.insert x fuel k).get j = if j = k then some x else t.get j := by
+  induction fuel generalizing k t j with
+  | zero => omega
+  | succ n ih =>
+    have hget : ∀ (h : Option α) (e o : OptimizeProofs.NatTrie α) (i : Nat),
+        (OptimizeProofs.NatTrie.node h e o).get i =
+          if i = 0 then h else if i % 2 = 0 then e.get (i / 2) else o.get (i / 2) := by
+      intro h e o i; simp [OptimizeProofs.NatTrie.get]
+    have hleaf : ∀ i, (OptimizeProofs.NatTrie.leaf : OptimizeProofs.NatTrie α).get i = none := fun _ => rfl
+    by_cases h0 : k = 0
+    · subst h0
+      cases t <;> simp only [OptimizeProofs.NatTrie.insert, BEq.rfl, ↓reduceIte, hget, hleaf] <;>
+        by_cases hj : j = 0 <;> simp [hj]
+    · have hlt : k / 2 < n := by omega
+      by_cases h2 : k % 2 = 0 <;> cases t <;>
+        simp only [OptimizeProofs.NatTrie.insert, beq_iff_eq, h0, h2, ↓reduceIte, hget, hleaf,
+          ih _ _ _ hlt] <;>
+        by_cases hj : j = 0 <;> by_cases hj2 : j % 2 = 0 <;> by_cases hh : j / 2 = k / 2 <;>
+        first
+          | (have : j = k := by omega
+             simp [this, h0, h2]; done)
+          | (have : j ≠ k := by omega
+             simp [this, hj, hj2, hh, Ne.symm h0]; done)
+          | (exfalso; omega)
+
+theorem blockTable_get (blocks : List Block) (bid : BlockId) :
+    (blockTable blocks).get bid = findBlock? blocks bid := by
+  induction blocks with
+  | nil => rfl
+  | cons b bs ih =>
+    unfold blockTable findBlock? at *
+    rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
+    by_cases h : bid = b.id
+    · simp [h]
+    · simp [h, beq_false_of_ne (Ne.symm h), ih]
 
 /-- Check that a list has no duplicate keys. -/
 def listNoDup [BEq α] : List α → Bool
@@ -300,11 +345,16 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 /-- Check CFG structural integrity of `blocks` (unique IDs, block 0 exists, strict SSA unique-def,
     all edges match existing target blocks with exact parameter arity, and all statement immediates are legal). -/
 def checkBlocksCFG (params : Array VReg) (blocks : List Block) : Bool :=
-  checkBlocksCFGWith listNoDupBits (findBlock? blocks) params blocks
+  checkBlocksCFGWith listNoDupBits (blockTable blocks).get params blocks
 
 theorem checkBlocksCFG_eq (params : Array VReg) (blocks : List Block) :
     checkBlocksCFG params blocks = checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks := by
-  rw [checkBlocksCFG, funext listNoDupBits_eq]
+  rw [checkBlocksCFG, funext listNoDupBits_eq, funext (blockTable_get blocks)]
+
+/-- `checkBlocksCFG_eq` for places that pass `checkBlocksCFG` without its arguments. -/
+theorem checkBlocksCFG_eq_fun :
+    checkBlocksCFG = fun params blocks => checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks :=
+  funext fun params => funext (checkBlocksCFG_eq params)
 
 /-- O(B + E) `checkBlocksCFG`: hashed duplicate checks and one block index for all edge targets. -/
 def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
@@ -314,7 +364,7 @@ def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
 @[csimp] theorem checkBlocksCFG_eq_fast : @checkBlocksCFG = @checkBlocksCFGFast := by
   funext params blocks
   simp only [checkBlocksCFG, checkBlocksCFGFast, checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq,
-    indexFirst_getElem?, findBlock?]
+    funext (blockTable_get blocks), indexFirst_getElem?, findBlock?]
 
 /-- One level of the traversal per step. The visited set is one natural number, which the kernel
 computes; it cannot reduce a hash set. -/
@@ -592,8 +642,8 @@ def checkAllocCertFast (f : Func) (alloc : AllocResult)
 
 @[csimp] theorem checkAllocCert_eq_fast : @checkAllocCert = @checkAllocCertFast := by
   funext f alloc liveInCert liveOutCert
-  simp only [checkAllocCert, checkAllocCertFast, checkAllocCertWith, checkBlocksCFG,
-    checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq, lookupLiveIndexed_eq,
+  simp only [checkAllocCert, checkAllocCertFast, checkAllocCertWith, checkBlocksCFG_eq_fun,
+    checkBlocksCFGWith, listNoDupFast_eq, lookupLiveIndexed_eq,
     indexFirst_getElem?, findBlock?]
 
 /-! ### 2. Fast Untrusted Liveness Certificate Producer + Public Validator Entrypoints -/

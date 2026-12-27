@@ -3726,10 +3726,10 @@ theorem validateFuncOptTrace_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
       cases hk : s.kind <;> rw [hk] at hStep <;> cases c <;> simp at hStep
       · unfold checkForwardMaskStep checkForwardMaskHead at hStep
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
-      · unfold checkJumpThreadStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
+      · rw [checkJumpThreadStep_eq] at hStep; unfold checkJumpThreadStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · rw [checkDceStep_eq] at hStep; unfold checkDceStepWith at hStep
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
-      · unfold checkCfgCleanupStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
+      · rw [checkCfgCleanupStep_eq] at hStep; unfold checkCfgCleanupStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · unfold checkSwitchDispatchStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
     exact ⟨hL1.trans (hL2.trans hLRest), (congrArg Array.size hP).trans (hStepPar.trans hPRest),
            (hEq0.trans hEq1).trans hEqRest⟩
