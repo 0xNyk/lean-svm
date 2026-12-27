@@ -350,6 +350,12 @@ structure Jump where
   /-- The source where all that is known holds. -/
   source : Simp.Result
 
+/-- Settled sources of fewer nodes are compared, however much they have grown. -/
+def grownFrom : Nat := 16384
+
+/-- What a jump is made of: its two sides and what it knows. -/
+abbrev JumpKey := Array Expr × Array Bool
+
 structure State where
   /-- Blocks that are reached in one way, each still to be opened. -/
   opened : Array (Name × MVarId) := #[]
@@ -361,6 +367,11 @@ structure State where
   lemmas : Array (MVarId × MVarId) := #[]
   /-- Why attempts at a join failed, other than by their budget. -/
   failed : Array MessageData := #[]
+  /-- The source of a jump in its settled form, or that there is none to work with. A split joins the same jumps again,
+  and what did not work at the first of these joins does not work at the next. -/
+  settled : Std.HashMap JumpKey (Option Simp.Result) := {}
+  /-- The pairs of a general jump and another that could not be written as an instance of it. -/
+  apart : Std.HashSet (JumpKey × JumpKey) := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -2125,28 +2136,46 @@ def writtenAsInstance? (general j : Jump) : SameM (Option (Expr × Bool)) := do
     if changes then unless ← isTypeCorrect r' do return none
     return some (r', false)
 
-/-- For each jump its source as that of `general`, if all can be written so. It ends at the first that cannot.
-`own` keeps each jump's own source in its settled form, which does not depend on `general`. -/
-def asInstances? (own : IO.Ref (Array (Option (Option Simp.Result)))) (general : Jump) (jumps : Array Jump) :
-    SameM (Option (Array Simp.Result)) := do
+def Jump.key (j : Jump) : MetaM JumpKey := j.goal.withContext do
+  let (l, r) ← sides j.goal
+  return (#[l, r] ++ j.known.map (·.cond), j.known.map (·.holds))
+
+/-- The source of `j` where all that it knows holds. None if that is more than twice as long as it is written, and
+long: settling that makes a source longer multiplies its cases, and what comes out is too much to compare. -/
+def settledSource (j : Jump) : SameM (Option Simp.Result) := do
+  let key ← j.key
+  if let some found := (← get).settled[key]? then return found
+  -- In an attempt of its own, so that nothing of it is taken back if the comparison fails.
+  let found ← attempt? <| j.goal.withContext do
+    let mine ← j.source.mkEqTrans (← settleAll j.known j.source.expr)
+    let size ← mine.expr.numObjs
+    if size > grownFrom then
+      if size > 2 * (← (← sides j.goal).2.numObjs) then return none
+    return some mine
+  modify fun s => { s with settled := s.settled.insert key found }
+  return found
+
+/-- The source of `j` as that of `general`, if it can be written so. -/
+def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
+  let pair := (← general.key, ← j.key)
+  if (← get).apart.contains pair then return none
+  let found : Option Simp.Result ← do
+    let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
+    if same then pure (some { expr := r' }) else
+      let some mine ← settledSource j | pure none
+      attempt? <| j.goal.withContext do
+        let other ← settleAll j.known r'
+        unless mine.expr == other.expr do return none
+        return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
+  if found.isNone then modify fun s => { s with apart := s.apart.insert pair }
+  return found
+
+/-- For each jump its source as that of `general`, if all can be written so. It ends at the first that cannot. -/
+def asInstances? (general : Jump) (jumps : Array Jump) : SameM (Option (Array Simp.Result)) := do
   let mut all := #[]
-  for j in jumps, i in [0:jumps.size] do
-    let some (r', same) ← attempt? (writtenAsInstance? general j) | return none
-    if same then
-      all := all.push { expr := r' }
-      continue
-    -- Settled in an attempt of its own, so that nothing of it is taken back if the comparison fails.
-    if ((← own.get)[i]?.join).isNone then
-      let mine ← attempt? <| j.goal.withContext do
-        return some (← j.source.mkEqTrans (← settleAll j.known j.source.expr))
-      own.modify (·.set! i (some mine))
-    let some mine := (← own.get)[i]?.join.join | return none
-    let found ← attempt? <| j.goal.withContext do
-      let other ← settleAll j.known r'
-      unless mine.expr == other.expr do return none
-      return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) : Simp.Result }
-    let some found := found | return none
-    all := all.push found
+  for j in jumps do
+    let some r ← asInstance? general j | return none
+    all := all.push r
   return some all
 
 /-- The arguments of the block that a jump goes to. -/
@@ -2304,9 +2333,8 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
-  let own : IO.Ref (Array (Option (Option Simp.Result))) ← IO.mkRef (Array.replicate jumps.size none)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-    if let some rewritten ← asInstances? own general jumps then
+    if let some rewritten ← asInstances? general jumps then
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
