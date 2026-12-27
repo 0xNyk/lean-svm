@@ -213,9 +213,9 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat) 
     IO.ofExcept t.get
   outs.get
 
-/-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough lowering chunks, these go
-    into `jobs` modules of their own, and the other theorems that need the base only into up to `sideModules`
-    more. -/
+/-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
+    lowering chunks, these go into `jobs` modules of their own, and the other theorems that need the base only into
+    up to `sideModules` more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
     Except String KernelModules := do
