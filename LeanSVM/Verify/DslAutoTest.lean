@@ -63,6 +63,17 @@ def chosen : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
 
 example : chosen.toUpdateN.Bounded := by dsl_bounded chosen
 
+/-- An account without a declared size, read only after the read has checked its size. -/
+def guarded : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with specs := [(0, cell), (2, {})], read := do
+      let size ← Query.size 2
+      let whole ← Query.branch (size == 64) (do return (← Query.byte 0 0) == 1) (Pure.pure false)
+      let a ← Query.branch whole (Query.word 2 8) (Pure.pure 0)
+      let b ← Query.branch whole (Query.word 2 48) (Pure.pure 0)
+      return a + b }
+
+example : guarded.toUpdateN.Bounded := by dsl_bounded guarded
+
 example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two

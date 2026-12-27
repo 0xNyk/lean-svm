@@ -60,6 +60,21 @@ elab "dsl_delta_own" : tactic => do
   let unfolded ← deltaExpand type own.contains
   replaceMainGoal [← goal.replaceTargetDefEq (← Core.betaReduce unfolded)]
 
+open Lean Meta Elab Tactic in
+/-- Split every hypothesis that says what an `if` returned, so that what the read checked before is at hand. -/
+partial def splitGuards (goal : MVarId) (fuel : Nat) : MetaM (List MVarId) := goal.withContext do
+  if fuel == 0 then return [goal]
+  for decl in ← getLCtx do
+    if decl.isImplementationDetail then continue
+    let some (_, lhs, _) := (← instantiateMVars decl.type).eq? | continue
+    unless lhs.isAppOfArity ``ite 5 || lhs.isAppOfArity ``dite 5 do continue
+    let some goals ← splitLocalDecl? goal decl.fvarId | continue
+    return (← goals.mapM fun g => splitGuards g (fuel - 1)).flatten
+  return [goal]
+
+open Lean Elab Tactic in
+elab "dsl_split_guards" : tactic => do replaceMainGoal (← splitGuards (← getMainGoal) 8)
+
 /-- Membership in a literal list, with an unknown part of the element. -/
 scoped macro "dsl_mem" : tactic =>
   `(tactic| (
@@ -195,10 +210,15 @@ scoped macro_rules
     case wf => dsl_each decide
     case read =>
       first
-      | (svm_query_bounds [$h]; all_goals dsl_in_spec $(Lean.mkIdent `sat))
+      | (svm_query_bounds [$h]
+         all_goals first
+           | dsl_in_spec $(Lean.mkIdent `sat)
+           | (dsl_split_guards <;> (simp_all <;> decide)))
       | (try dsimp only [$h:ident]
          dsl_unfold_queries
          svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
-         all_goals dsl_in_spec $(Lean.mkIdent `sat))))
+         all_goals first
+           | dsl_in_spec $(Lean.mkIdent `sat)
+           | (dsl_split_guards <;> (simp_all <;> decide)))))
 
 end LeanSVM.Verify
