@@ -460,6 +460,24 @@ private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amoun
     .bind (info _ _) fun _ => .bind (info _ _) fun _ => .bind (info _ _) fun _ =>
     .bind (.instruction _ _ _ _ _ _) fun _ => .call ⟨_, _, _, _, _⟩
 
+/-- `TransferChecked` leaves the data lengths that the runtime holds for the accounts. -/
+theorem lens_tokenTransferChecked {tokProg source mint dest authority : AccountView} {amount : UInt64}
+    {decimals : UInt8} {s t : SvmState}
+    (run : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s = .ok () t) :
+    t.callerSlots = s.callerSlots := by
+  have whole : CallLinked.KeepsTables (CPI.tokenTransferChecked tokProg source mint dest authority amount decimals) := by
+    have eq : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals = (do
+        let accs4 ← stackAlloc 32
+        storeU64 accs4 0 source
+        storeU64 accs4 8 mint
+        storeU64 accs4 16 dest
+        storeU64 accs4 24 authority
+        mirrorExecTransferChecked tokProg accs4 amount decimals 0) := rfl
+    rw [eq]
+    exact .bind (.stack _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+      .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => lens_transferChecked _ _ _ _ _
+  exact (whole s () t run).2
+
 /-- A transfer leaves the data lengths that the runtime holds for the accounts. -/
 theorem lens_run (spl : SplTransferCall ι α β) {a : α} {r : β} {p : Query.Cursor ι} {s t : SvmState}
     (run : spl.run a r p s = .ok () t) : t.callerSlots = s.callerSlots := by

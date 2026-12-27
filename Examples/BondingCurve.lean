@@ -490,7 +490,9 @@ private theorem tokenBurn_stackSp {tp a m auth amt : AccountView} {s t : SvmStat
   have hAlign : ((272 + 7) &&& (0xFFFFFFFFFFFFFFF8 : UInt64)).toNat ≤ s.stackSp.toNat := by
     have h272 : ((272 + 7) &&& (0xFFFFFFFFFFFFFFF8 : UInt64)).toNat = 272 := rfl
     rw [h272]; exact hRoom
-  unfold tokenBurn writeMeta writeAccountInfo writeInstruction at h
+  unfold tokenBurn writeMeta CPI.requireNotProgram writeAccountInfo writeInstruction at h
+  simp only [show ((1 : UInt8) == 0) = false from rfl, show ((0 : UInt8) == 0) = true from rfl, Bool.false_eq_true,
+    ↓reduceIte] at h
   svm_symexec h
   exact hframe.spLe
 
