@@ -44,29 +44,38 @@ open MachineReplayFast HostSafeCert StrictElfDischargeCursor
 deriving instance Repr for LeanSVM.Compiler.CellNormal.Facts
 
 private def shortenPrefixes (s : String) : String :=
-  let reps : List (String × String) := [
-    ("LeanSVM.Compiler.LowerSource.MonoCode.", "."),
-    ("LeanSVM.Compiler.LowerSource.MonoRhs.", "."),
-    ("LeanSVM.Compiler.LowerSource.MonoAtom.", "."),
-    ("LeanSVM.Compiler.LowerSource.MonoLit.", "."),
-    ("LeanSVM.Compiler.Stmt.", "."),
-    ("LeanSVM.Compiler.Term.", "."),
-    ("LeanSVM.Compiler.BinOp.", "."),
-    ("LeanSVM.Compiler.CmpOp.", "."),
-    ("LeanSVM.Compiler.Loc.", "."),
-    ("LeanSVM.Compiler.LowerCertificate.LowerRule.", "."),
-    ("LeanSVM.Compiler.OptStep.", "."),
-    ("LeanSVM.Compiler.OptStepCert.", "."),
-    ("LeanSVM.Compiler.SpillVal.", "."),
-    ("LeanSVM.Compiler.SpillAddr.", "."),
-    ("LeanSVM.Compiler.LowerRegFacts.RegFact.", "."),
-    ("LeanSVM.Compiler.LowerNarrowMask.NarrowFact.", "."),
-    ("LeanSVM.SBPF.Insn.", "."),
-    ("LeanSVM.SBPF.AluOp.", "."),
-    ("LeanSVM.SBPF.JmpCond.", "."),
-    ("LeanSVM.SBPF.MemSize.", ".")
+  let reps : List String := [
+    "Compiler.LowerSource.MonoCode.",
+    "Compiler.LowerSource.MonoRhs.",
+    "Compiler.LowerSource.MonoAtom.",
+    "Compiler.LowerSource.MonoLit.",
+    "Compiler.Stmt.",
+    "Compiler.Term.",
+    "Compiler.BinOp.",
+    "Compiler.CmpOp.",
+    "Compiler.Loc.",
+    "Compiler.LowerCertificate.LowerRule.",
+    "Compiler.OptStep.",
+    "Compiler.OptStepCert.",
+    "Compiler.SpillVal.",
+    "Compiler.SpillAddr.",
+    "Compiler.LowerRegFacts.RegFact.",
+    "Compiler.LowerNarrowMask.NarrowFact.",
+    "SBPF.Insn.",
+    "SBPF.AluOp.",
+    "SBPF.JmpCond.",
+    "SBPF.MemSize."
   ]
-  reps.foldl (fun acc (a, b) => acc.replace a b) s
+  -- One pass over the text: every prefix starts with `LeanSVM.`, none is a prefix of another, and each
+  -- becomes `.`.
+  match s.splitOn "LeanSVM." with
+  | [] => s
+  | head :: parts =>
+    let short (part : String) : String :=
+      match reps.find? (part.startsWith ·) with
+      | some pre => "." ++ (part.drop pre.length).toString
+      | none => "LeanSVM." ++ part
+    String.join (head :: parts.map short)
 
 private def collapseSpaces (s : String) : String :=
   let parts := s.splitOn "\n" |>.map (fun l => l.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -92,29 +101,32 @@ private def breakLongToken (ind : String) (maxCol : Nat) (tok : String) : List S
 private def wrapLines (baseCol maxCol : Nat) (s : String) : String :=
   let s1 := s.replace "{ " "{\n"
   let rawLines := s1.splitOn "\n"
-  let rec goLines (depth : Nat) (out : List String) : List String → List String
+  -- Lines are pushed to an `Array`: appending to a `List` once per line is quadratic in the text.
+  let rec goLines (depth : Nat) (out : Array String) : List String → Array String
     | [] => out
     | seg :: rest =>
       let ind := spaces (baseCol + 2 * depth)
       let tokens := seg.splitOn ", "
-      let rec goTok (cur : String) (acc : List String) : List String → List String
-        | [] => if cur.isEmpty then acc else acc ++ [cur]
+      let long (acc : Array String) (tok : String) : Array String :=
+        (breakLongToken ind maxCol tok).foldl Array.push acc
+      let rec goTok (cur : String) (acc : Array String) : List String → Array String
+        | [] => if cur.isEmpty then acc else acc.push cur
         | t :: ts =>
           let piece := if ts.isEmpty then t else t ++ ","
           if cur.isEmpty then
             if ind.length + piece.length ≤ maxCol then goTok (ind ++ piece) acc ts
-            else goTok "" (acc ++ breakLongToken ind maxCol piece) ts
+            else goTok "" (long acc piece) ts
           else if cur.length + 1 + piece.length ≤ maxCol then
             goTok (cur ++ " " ++ piece) acc ts
           else if ind.length + piece.length ≤ maxCol then
-            goTok (ind ++ piece) (acc ++ [cur]) ts
+            goTok (ind ++ piece) (acc.push cur) ts
           else
-            goTok "" (acc ++ [cur] ++ breakLongToken ind maxCol piece) ts
+            goTok "" (long (acc.push cur) piece) ts
       let opens := seg.toList.count '{'
       let closes := seg.toList.count '}'
       let nextDepth := (depth + opens) - closes
-      goLines nextDepth (out ++ goTok "" [] tokens) rest
-  String.intercalate "\n" (goLines 0 [] rawLines)
+      goLines nextDepth (goTok "" out tokens) rest
+  String.intercalate "\n" (goLines 0 #[] rawLines).toList
 
 private def isIdentStart (c : Char) : Bool :=
   c.isAlpha || c == '_'
