@@ -140,3 +140,4 @@ import LeanSVM.Compiler.SpillAllocTest
 import LeanSVM.Compiler.InputAddrTest
 import LeanSVM.Compiler.SpillSafeRegionTest
 import LeanSVM.Verify.CreateTokenHandlerTest
+import LeanSVM.Verify.CpiSafeTest
