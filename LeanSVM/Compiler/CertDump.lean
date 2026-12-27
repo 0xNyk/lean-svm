@@ -1140,23 +1140,24 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   -- One lemma per function about its code size, and one per helper about the chain from there on.
   let codeSize (sp : FuncCertSpec) : Nat :=
     (MachineReplayFast.generateFuncCodeL sp.func sp.orderedBlocks sp.locs.reverse).size
-  let sizeThm (name replay spec : String) (size : Nat) : String :=
+  let sizeThm (name replay spec check : String) (offset size : Nat) : String :=
     let gen := "_root_.LeanSVM.Compiler.generateFuncCodeWithAlloc"
-    s!"theorem {name} :\n    ({gen} {replay}.fc.func {replay}.fc.alloc).size = {size} := by\n" ++
-    s!"  show ({gen} {spec}.toFuncCert.func {spec}.toFuncCert.alloc).size = {size}\n" ++
-    s!"  rw [{spec}.code_eq_codeL]\n  decide +kernel\n\n"
+    s!"theorem {name} :\n    ({gen} {replay}.fc.func {replay}.fc.alloc).size = {size} :=\n" ++
+    s!"  _root_.LeanSVM.Compiler.MachineReplayWalk.size_of_checkFrameCode {spec} wholeInsns {offset} {size}\n" ++
+    s!"    {check}Code (by decide +kernel)\n\n"
   let chainThm (i : Nat) : String :=
     let rest := List.range' i (helperSpecs.length - i)
     let replays := ", ".intercalate (rest.map (s!"machHelper_{·}"))
     let next := if i + 1 < helperSpecs.length then s!"machChain_{i + 1}" else "_root_.trivial"
-    sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" (codeSize helperSpecs[i]!) ++
+    sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" s!"machHelperFast_{i}" hOffs[i]!
+      (codeSize helperSpecs[i]!) ++
     s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
     s!"    [{replays}] {hOffs[i]!} :=\n" ++
     "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels (by decide +kernel),\n" ++
     s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
   let machChains :=
-    sizeThm "machSizeEntry" "machEntry" "entryCertSpec" (codeSize entrySpec) ++
+    sizeThm "machSizeEntry" "machEntry" "entryCertSpec" "machEntryFast" 0 (codeSize entrySpec) ++
     "".intercalate ((List.range helperSpecs.length).reverse.map chainThm)
   let hChainProof :=
     if helperSpecs.isEmpty then "_root_.trivial"
