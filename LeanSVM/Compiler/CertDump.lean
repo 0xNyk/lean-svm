@@ -164,7 +164,7 @@ private def renderFactsCert {α : Type} [Repr α] (name type : String) (entries 
   let size := 16
   let n := (entries.length + size - 1) / size
   let groups := (List.range n).map fun k =>
-    s!"def {name}_{k} : {type} :=\n  " ++ fmtCompact 2 (reprStr ((entries.drop (k * size)).take size)) ++ "\n\n"
+    s!"def {name}_{k} : {type} :=\n  data_term% " ++ fmtCompact 2 (reprStr ((entries.drop (k * size)).take size)) ++ "\n\n"
   "".intercalate groups ++ s!"def {name} : {type} :=\n  " ++
     wrapLines 2 116 ("_root_.List.flatten [" ++ ", ".intercalate ((List.range n).map (s!"{name}_{·}")) ++ "]") ++
     "\n\n"
@@ -278,7 +278,7 @@ private def renderCellFacts (facts : List CellNormal.FuncFacts) : String :=
   let func (f : CellNormal.FuncFacts) (i : Nat) : String :=
     let n := (f.length + size - 1) / size
     let groups := (List.range n).map fun k =>
-      s!"def cellFacts_{i}_{k} : {t} :=\n  " ++ fmtCompact 2 (reprStr ((f.drop (k * size)).take size)) ++ "\n\n"
+      s!"def cellFacts_{i}_{k} : {t} :=\n  data_term% " ++ fmtCompact 2 (reprStr ((f.drop (k * size)).take size)) ++ "\n\n"
     let whole := if n == 0 then "[]" else " ++ ".intercalate ((List.range n).map (s!"cellFacts_{i}_{·}"))
     "".intercalate groups ++ s!"def cellFacts_{i} : {t} :=\n  " ++ wrapLines 2 116 whole ++ "\n\n"
   let names := (List.range facts.length).map (s!"cellFacts_{·}")
@@ -298,7 +298,7 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run
     | some name => (name, defs, funcs)
     | none =>
       let name := s!"optFn_{funcs.size}"
-      (name, defs.push s!"def {name} : _root_.LeanSVM.Compiler.Func :=\n{text}\n\n", funcs.insert text name)
+      (name, defs.push s!"def {name} : _root_.LeanSVM.Compiler.Func :=\ndata_term% {text}\n\n", funcs.insert text name)
   let mut traces : Array String := #[]
   for trace in c.entryTrace :: c.helperTraces do
     let mut names : Array String := #[]
@@ -336,7 +336,7 @@ private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert
   let func (fname : String) (f : SpillReachability.SpillFuncCert) : String :=
     let n := (f.blocks.length + spillGroupBlocks - 1) / spillGroupBlocks
     let groups := (List.range n).map fun k =>
-      s!"def {fname}Blocks_{k} : _root_.List (_root_.LeanSVM.Compiler.BlockId × _root_.LeanSVM.Compiler.SpillTransfer.SpillEnv) :=\n  " ++
+      s!"def {fname}Blocks_{k} : _root_.List (_root_.LeanSVM.Compiler.BlockId × _root_.LeanSVM.Compiler.SpillTransfer.SpillEnv) :=\n  data_term% " ++
       fmtCompact 2 (reprStr ((f.blocks.drop (k * spillGroupBlocks)).take spillGroupBlocks)) ++ "\n\n"
     let blocks := if n == 0 then "[]" else " ++ ".intercalate ((List.range n).map (s!"{fname}Blocks_{·}"))
     let field (label : String) (text : String) := s!"  {label} :=\n    " ++ fmtCompact 4 text ++ "\n"
@@ -1058,7 +1058,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let optThms := entryOpt.1 ++ helperOpt.flatMap (·.1)
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
     s!"def helperCertSpec_{i} : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
-    s!":=\n{renderFuncCertSpec helperSpecs[i]!}\n"
+    s!":=\ndata_term% {renderFuncCertSpec helperSpecs[i]!}\n"
   -- One lemma per function about its code size, and one per helper about the chain from there on.
   let codeSize (sp : FuncCertSpec) : Nat :=
     (MachineReplayFast.generateFuncCodeL sp.func sp.orderedBlocks sp.locs.reverse).size
@@ -1159,7 +1159,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
     renderOptCert res.optCert ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
-    s!":=\n{renderFuncCertSpec entrySpec}\n\n" ++
+    s!":=\ndata_term% {renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
     "def helperCertSpecs : _root_.List _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec :=\n" ++
       wrapLines 2 116 ("[" ++ String.intercalate ", "
