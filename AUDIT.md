@@ -77,8 +77,8 @@ Where the model differs from the chain:
 
 - A program that puts its account infos inside account data lets the called program rewrite the length that an info
   of a read-only account hands back. The model then accepts an account that grew by more than 10240 bytes
-  (`ElfCarriesTest`). Solana refuses such a call, because the info's length lies in the input region (read in Agave, not
-  run); the model does not yet (`lean-svm#267`). So "it succeeds" needs `LengthsOk`.
+  (`ElfCarriesTest`). Solana refuses such a call, because the array of infos lies in the input region
+  (`svm-runner/tests/model_gaps.rs`); the model does not yet (`lean-svm#267`). So "it succeeds" needs `LengthsOk`.
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 

@@ -11,8 +11,8 @@ data, where Q can write. Q overwrites the length in A's info. The call hands A b
 checks for a read-only account. P then writes the same number into A's own length, and `EndAccepted` compares with what
 the call handed back. A started empty, so it grew by more than 10240 bytes.
 
-Solana refuses such a call, because the info's length lies in the input region (read in Agave, not run). The model does
-not yet (`lean-svm#267`).
+Solana refuses such a call, because the array of infos lies in the input region (`svm-runner/tests/model_gaps.rs`).
+The model does not yet (`lean-svm#267`).
 -/
 
 set_option autoImplicit false

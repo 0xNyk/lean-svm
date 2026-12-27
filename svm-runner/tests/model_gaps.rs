@@ -484,11 +484,11 @@ fn a_length_in_the_info_is_the_callers_resize() {
 }
 
 /// `scripts/emit_account_info.lean`: the compiler does not produce this program.
-fn account_info_program(place: &str) -> Vec<u8> {
+fn account_info_program(place: &str, count: &str) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let out = std::env::temp_dir().join(format!("account_info_{}_{place}.so", std::process::id()));
     let status = Command::new("lake")
-        .args(["env", "lean", "--run", "scripts/emit_account_info.lean", place])
+        .args(["env", "lean", "--run", "scripts/emit_account_info.lean", place, count])
         .arg(&out)
         .current_dir(&root)
         .status()
@@ -507,9 +507,9 @@ fn an_account_info_in_account_data_is_refused() {
     let callee = Address::new_from_array([8; 32]);
     let account = Address::new_from_array([1; 32]);
     let idle = compile_unchecked("idle");
-    let run = |place: &str| {
+    let run = |place: &str, count: &str| {
         let (mut svm, payer) = svm();
-        svm.add_program(program, &account_info_program(place)).unwrap();
+        svm.add_program(program, &account_info_program(place, count)).unwrap();
         svm.add_program(callee, &idle).unwrap();
         put(&mut svm, account, program, 1_000_000_000, vec![0; 64]);
         let ix = Instruction {
@@ -522,9 +522,11 @@ fn an_account_info_in_account_data_is_refused() {
         };
         send(&mut svm, &payer, ix).map(|_| ())
     };
-    assert_eq!(run("stack"), Ok(()));
-    assert_eq!(
-        run("data"),
-        Err(TransactionError::InstructionError(0, InstructionError::ProgramFailedToComplete))
-    );
+    let invalid_pointer =
+        Err(TransactionError::InstructionError(0, InstructionError::ProgramFailedToComplete));
+    assert_eq!(run("stack", "1"), Ok(()));
+    assert_eq!(run("data", "1"), invalid_pointer);
+    // Where the array starts is checked also when it has no entry: on the stack, the call gets as far as the account.
+    assert_eq!(run("stack", "0"), Err(TransactionError::InstructionError(0, InstructionError::MissingAccount)));
+    assert_eq!(run("data", "0"), invalid_pointer);
 }
