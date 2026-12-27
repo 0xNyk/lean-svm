@@ -217,45 +217,9 @@ theorem resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {min
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, not_false_eq_true, List.nodup_nil,
     and_true] at apart
   obtain ⟨⟨md, ma⟩, da⟩ := apart
-  obtain ⟨m₀, m₁, m₂, metas, k₀, k₁, k₂⟩ := s.metas
-  have eq (p q : UInt64) (j k : Pubkey) (hp : memReadPubkey mem p = j) (hq : memReadPubkey mem q = k) :
-      memEq32 mem p q = decide (j = k) := by
-    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, hp, hq, decide_eq_true_iff]
-  have bytes (p q : UInt64) (k : Pubkey) (hp : memReadPubkey mem p = k) (hq : memReadPubkey mem q = k) :
-      memReadBytes mem p 32 = memReadBytes mem q 32 := by
-    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, hp, hq]
-  have first : cpiNoProgramRecord mem inv.callerSlots m₀.pubkeyPtr := by
-    unfold cpiNoProgramRecord
-    rw [bytes _ m.keyPtr mint k₀ s.mintAt.key]
-    exact at_.written 0 _ m rfl (by rw [s.infos]; rfl) rfl
-  have second : cpiNoProgramRecord mem inv.callerSlots m₁.pubkeyPtr := by
-    unfold cpiNoProgramRecord
-    rw [bytes _ d.keyPtr dst k₁ s.dstAt.key]
-    exact at_.written 1 _ d rfl (by rw [s.infos]; rfl) rfl
-  have mintFound : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₀.pubkeyPtr) = some m := by
-    simp only [s.infos, List.find?_cons, eq _ _ _ _ s.mintAt.key k₀, decide_true]
-  have dstFound : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₁.pubkeyPtr) = some d := by
-    simp only [s.infos, List.find?_cons, eq _ _ _ _ s.mintAt.key k₁, eq _ _ _ _ s.dstAt.key k₁, decide_true,
-      decide_eq_false md]
-  have authFound : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₂.pubkeyPtr) = some a := by
-    simp only [s.infos, List.find?_cons, eq _ _ _ _ s.mintAt.key k₂, eq _ _ _ _ s.dstAt.key k₂,
-      eq _ _ _ _ s.authAt.key k₂, decide_true, decide_eq_false ma, decide_eq_false da]
-  obtain ⟨r, taken, three⟩ := resolveCpiMetaInfos_cons_taken (ms := []) (slots := inv.callerSlots) authFound rfl
-  obtain ⟨_, takenDst, two⟩ := resolveCpiMetaInfos_cons_taken dstFound three
-  obtain rfl := takenDst.eq_of_noProgramRecord second
-  obtain ⟨_, takenMint, one⟩ := resolveCpiMetaInfos_cons_taken mintFound two
-  obtain rfl := takenMint.eq_of_noProgramRecord first
-  obtain ⟨key, signs⟩ := taken.signs (at_.records a (by simp [s.infos])) (bytes _ a.keyPtr auth k₂ s.authAt.key)
-  refine ⟨r, ?_, ?_, signs⟩
-  · unfold resolveDefaultCpiInfos
-    rw [metas, s.count]
-    have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-      rw [beq_eq_false_iff_ne.mpr pointer]
-      decide
-    rw [no]
-    exact one
-  · refine pubkeyToBytes_injective ?_
-    rw [← memReadBytes_32_eq_pubkeyToBytes_mem, key, memReadBytes_32_eq_pubkeyToBytes_mem, s.authAt.key]
+  obtain ⟨r, found, key, -, signs⟩ := at_.resolve_written_pair s.infos ⟨s.mintAt.key, s.dstAt.key, s.authAt.key⟩
+    s.metas s.count pointer md da
+  exact ⟨r, found, key, signs ma⟩
 
 /-! ### Accepted and ready -/
 

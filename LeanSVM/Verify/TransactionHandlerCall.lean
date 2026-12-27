@@ -62,6 +62,73 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
   flags. -/
   records : ∀ info ∈ inv.infos, cpiRecordsAgree mem inv.callerSlots info
 
+/-- What the token program finds for three accounts, the first two passed writable: those two, and for the third an
+account with its key. Where the third key is the first one, it is the first account. Where it is not, the third may
+be a program, of which the runtime takes its own record: it signs as the passed account does. -/
+theorem Presents.resolve_written_pair {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey}
+    {data : List UInt8} {c : Chain} {x y z : Pubkey} {sx sy : Bool} {flags : Bool × Bool} {i j a : CpiAccountInfo}
+    (at_ : Presents mem inv program data [(x, true, sx), (y, true, sy), (z, flags)] c)
+    (infos : inv.infos = [i, j, a])
+    (keys : memReadPubkey mem i.keyPtr = x ∧ memReadPubkey mem j.keyPtr = y ∧ memReadPubkey mem a.keyPtr = z)
+    (metas : ∃ m₀ m₁ m₂, decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat = [m₀, m₁, m₂] ∧
+      memReadPubkey mem m₀.pubkeyPtr = x ∧ memReadPubkey mem m₁.pubkeyPtr = y ∧ memReadPubkey mem m₂.pubkeyPtr = z)
+    (count : inv.metasLen = 3) (pointer : inv.metasPtr ≠ 0) (xy : x ≠ y) (yz : y ≠ z) :
+    ∃ r, resolveDefaultCpiInfos mem inv = some [i, j, r] ∧ memReadPubkey mem r.keyPtr = z ∧ (x = z → r = i) ∧
+      (x ≠ z → ∀ k, cpiCalleeIsSigner mem inv k r = cpiCalleeIsSigner mem inv k a) := by
+  obtain ⟨m₀, m₁, m₂, decoded, k₀, k₁, k₂⟩ := metas
+  obtain ⟨ki, kj, ka⟩ := keys
+  have eq (p q : UInt64) (u v : Pubkey) (hp : memReadPubkey mem p = u) (hq : memReadPubkey mem q = v) :
+      memEq32 mem p q = decide (u = v) := by
+    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, hp, hq, decide_eq_true_iff]
+  have bytes (p q : UInt64) (u : Pubkey) (hp : memReadPubkey mem p = u) (hq : memReadPubkey mem q = u) :
+      memReadBytes mem p 32 = memReadBytes mem q 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, hp, hq]
+  have first : cpiNoProgramRecord mem inv.callerSlots m₀.pubkeyPtr := by
+    unfold cpiNoProgramRecord
+    rw [bytes _ i.keyPtr x k₀ ki]
+    exact at_.written 0 _ i rfl (by rw [infos]; rfl) rfl
+  have second : cpiNoProgramRecord mem inv.callerSlots m₁.pubkeyPtr := by
+    unfold cpiNoProgramRecord
+    rw [bytes _ j.keyPtr y k₁ kj]
+    exact at_.written 1 _ j rfl (by rw [infos]; rfl) rfl
+  have foundI : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₀.pubkeyPtr) = some i := by
+    simp only [infos, List.find?_cons, eq _ _ _ _ ki k₀, decide_true]
+  have foundJ : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₁.pubkeyPtr) = some j := by
+    simp only [infos, List.find?_cons, eq _ _ _ _ ki k₁, eq _ _ _ _ kj k₁, decide_true, decide_eq_false xy]
+  have third : ∃ r, resolveCpiMetaInfos mem inv.infos [m₂] inv.callerSlots = some [r] ∧
+      memReadPubkey mem r.keyPtr = z ∧ (x = z → r = i) ∧
+      (x ≠ z → ∀ k, cpiCalleeIsSigner mem inv k r = cpiCalleeIsSigner mem inv k a) := by
+    by_cases own : x = z
+    · have found : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₂.pubkeyPtr) = some i := by
+        simp only [infos, List.find?_cons, eq _ _ _ _ ki k₂, decide_eq_true own]
+      obtain ⟨r, taken, run⟩ := resolveCpiMetaInfos_cons_taken (ms := []) (slots := inv.callerSlots) found rfl
+      have none_ : cpiNoProgramRecord mem inv.callerSlots m₂.pubkeyPtr := by
+        unfold cpiNoProgramRecord
+        rw [bytes _ i.keyPtr z k₂ (ki.trans own)]
+        exact at_.written 0 _ i rfl (by rw [infos]; rfl) rfl
+      obtain rfl := taken.eq_of_noProgramRecord none_
+      exact ⟨r, run, ki.trans own, fun _ => rfl, fun differ => absurd own differ⟩
+    · have found : inv.infos.find? (fun info => memEq32 mem info.keyPtr m₂.pubkeyPtr) = some a := by
+        simp only [infos, List.find?_cons, eq _ _ _ _ ki k₂, eq _ _ _ _ kj k₂, eq _ _ _ _ ka k₂, decide_true,
+          decide_eq_false own, decide_eq_false yz]
+      obtain ⟨r, taken, run⟩ := resolveCpiMetaInfos_cons_taken (ms := []) (slots := inv.callerSlots) found rfl
+      obtain ⟨key, signs⟩ := taken.signs (at_.records a (by simp [infos])) (bytes _ a.keyPtr z k₂ ka)
+      refine ⟨r, run, pubkeyToBytes_injective ?_, fun same => absurd same own, fun _ => signs⟩
+      rw [← memReadBytes_32_eq_pubkeyToBytes_mem, key, memReadBytes_32_eq_pubkeyToBytes_mem, ka]
+  obtain ⟨r, three, rest⟩ := third
+  obtain ⟨_, takenJ, two⟩ := resolveCpiMetaInfos_cons_taken foundJ three
+  obtain rfl := takenJ.eq_of_noProgramRecord second
+  obtain ⟨_, takenI, one⟩ := resolveCpiMetaInfos_cons_taken foundI two
+  obtain rfl := takenI.eq_of_noProgramRecord first
+  refine ⟨r, ?_, rest⟩
+  unfold resolveDefaultCpiInfos
+  rw [decoded, count]
+  have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
+    rw [beq_eq_false_iff_ne.mpr pointer]
+    decide
+  rw [no]
+  exact one
+
 /-- The called program, behaving as `cpi`, given exactly this data and these accounts as they are in `c`, succeeds
 and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate.
 
