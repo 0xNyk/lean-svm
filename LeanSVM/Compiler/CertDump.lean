@@ -1217,7 +1217,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let atEntry :=
     s!"      {c}ExecutionContract.RuntimeInputContract x s →\n" ++
     s!"      x.initStackSp = {c}ExecutionContract.sbpfInitStackSp →\n"
-  let roBound := s!"      x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ _root_.LeanSVM.STACK_MEM_LO.toNat →\n"
+  let roBound := s!"      x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat →\n"
   let fieldTheorems :=
     "theorem certOptLink : optReplay.rawProg = lowerReplay.target := by kernel_rfl\n" ++
     "theorem certMachLink : machReplay.prog = optReplay.optProg := by kernel_rfl\n" ++
@@ -1245,9 +1245,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"        {helperFcs}\n        {spillPriv} x :=\n" ++
     hostSafeLine ++ "\n" ++
     "theorem certCellClean :\n" ++ inputAt ++
-    s!"      (∃ specs ixLen, {c}ExecutionContract.ValidSerializedInput s x.ptr specs ixLen) →\n" ++
+    s!"      (∃ specs ixLen, _root_.LeanSVM.Verify.ValidSerializedInput s x.ptr specs ixLen) →\n" ++
     "      x.ptr = _root_.LeanSVM.ACC_MEM_LO → x.initMem = s.mem →\n" ++
-    s!"      {c}Proofs.loadBytes x.initMem _root_.LeanSVM.stackCell .b8 = 0 →\n" ++
+    s!"      {c}Proofs.loadBytes x.initMem {c}stackCell .b8 = 0 →\n" ++
     s!"      x.initStackSp = {c}ExecutionContract.sbpfInitStackSp →\n" ++
     s!"      {c}ProgramRefinement.RodataMirror x.initMem x.rodataBase optReplay.optProg.rodata →\n" ++ roBound ++
     s!"      {c}CellInvoke.CellCalls lowerReplay.target x →\n" ++
