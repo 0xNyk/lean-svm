@@ -339,12 +339,12 @@ fn after_tampering(entry: &str, callee_entry: &str, accounts: u8) -> Result<(Vec
     }
 }
 
-#[test]
-fn a_call_may_name_an_executable_account_writable() {
+/// Runs `entry` with one account: the callee, a program, listed writable.
+fn with_a_writable_program(entry: &str) -> Result<(), InstructionError> {
     let program = Address::new_from_array(PROGRAM);
     let callee = Address::new_from_array(CALLEE);
     let (mut svm, payer) = svm();
-    svm.add_program(program, &compile_unchecked("writableExecutable")).unwrap();
+    svm.add_program(program, &compile_unchecked(entry)).unwrap();
     svm.add_program(callee, &compile_unchecked("idle")).unwrap();
     assert!(svm.get_account(&callee).unwrap().executable);
     let ix = Instruction {
@@ -352,7 +352,22 @@ fn a_call_may_name_an_executable_account_writable() {
         data: vec![],
         accounts: vec![AccountMeta::new(callee, false)],
     };
-    assert_eq!(send(&mut svm, &payer, ix).map(|_| ()), Ok(()));
+    match send(&mut svm, &payer, ix) {
+        Ok(_) => Ok(()),
+        Err(TransactionError::InstructionError(0, err)) => Err(err),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_call_may_name_an_executable_account_writable() {
+    assert_eq!(with_a_writable_program("writableExecutable"), Ok(()));
+}
+
+/// Solana would run the call and ignore what it writes to the program account; the SDK refuses it.
+#[test]
+fn the_sdk_refuses_to_pass_a_program_account_writable() {
+    assert_eq!(with_a_writable_program("writableExecutableBySdk"), Err(InstructionError::InvalidAccountData));
 }
 
 #[test]

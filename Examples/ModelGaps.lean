@@ -277,14 +277,17 @@ def reportLength (input : Ptr) : SolanaM Unit := do
   setReturnData out 8
 
 /-- Calls `callee` with one writable meta for `account` and `count` infos. `before` changes what is to be sent: it gets
-the metas and the infos, which hold `account` twice. -/
+the metas and the infos, which hold `account` twice. The meta is written without `CPI.writeMeta`, which refuses a
+writable program account: these programs show what Solana does. -/
 @[always_inline, inline] private def callWith (account callee : AccountView) (count : UInt64)
     (before : Ptr → Ptr → SolanaM Unit) : SolanaM Unit := do
   let buf ← stackAlloc 184
   let metas := buf + 40
   let infos := buf + 56
   let out := buf + 176
-  CPI.writeMeta metas account 1 0
+  storeU64 metas 0 (AccountView.keyPtr account)
+  storeU8 metas 8 1
+  storeU8 metas 9 0
   CPI.writeAccountInfo infos account
   CPI.writeAccountInfo (infos + 56) account
   CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
@@ -296,6 +299,11 @@ the metas and the infos, which hold `account` twice. -/
 def writableExecutable (input : Ptr) : SolanaM Unit := do
   let (callee, _, _) ← Input.parse1 input
   callWith callee callee 0 fun _ _ => pure ()
+
+/-- `writableExecutable` with the meta from the SDK, which refuses it before the call. Accounts: the callee. -/
+def writableExecutableBySdk (input : Ptr) : SolanaM Unit := do
+  let (callee, _, _) ← Input.parse1 input
+  callWith callee callee 0 fun metas _ => CPI.writeMeta metas callee 1 0
 
 /-- Sends `len` as the length of the account, and leaves the length word of its input alone. Accounts: the program's
 account (8 bytes), the callee. -/
@@ -639,9 +647,12 @@ private def callTx (accounts : List HarnessAcc) : HarnessTx :=
 
 private def own : HarnessTx := callTx [account program 1]
 
--- OPEN: Solana runs this one.
-#guard !({ programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
-           cpiHandler := agree : HarnessTx }).succeeds writableExecutable
+private def programWritable : HarnessTx :=
+  { programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
+    cpiHandler := agree }
+
+#guard programWritable.succeeds writableExecutable
+#guard programWritable.errCode? writableExecutableBySdk == some Err.invalidAccountData
 #guard own.succeeds sendShorter
 #guard own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
