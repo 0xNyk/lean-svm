@@ -1173,11 +1173,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let witness := if proveWitness then "syscallWitness" else "hSys"
   let allocRodataLine :=
     "    fun _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkAllocSyscalls\n" ++
-    "      (by decide +kernel) certSpill"
+    "      certAllocSyscalls certSpill"
   let allocHostLine :=
-    "    fun _ _ hRic hSp hPriv _ invoke => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++
+    "    fun _ _ hRic hSp hPriv _ invoke => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc certHostAlloc\n" ++
     "      certFrameLayout certFrames certSpill\n" ++
-    s!"      (entryParam := {entryParam}) (by kernel_rfl) (by kernel_rfl) hRic hSp hPriv invoke"
+    s!"      (entryParam := {entryParam}) certEntryParams certEntryEnv hRic hSp hPriv invoke"
   let (rodataHostLine, hostSafeLine) ←
     if allocates then
       pure (allocRodataLine, allocHostLine)
@@ -1205,6 +1205,60 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
          "    fun x s hRic hSp _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
           "      (fcert := frameCert) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
           s!"      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) ({witness} x s hRic hSp)")
+  -- The proofs that the certificate's fields ask for, one declaration each: Lean's time limit is per declaration.
+  let witnessBinder := if premise then " (hSys : SyscallWitness)" else ""
+  let witnessArg := if premise then " hSys" else ""
+  let c := "_root_.LeanSVM.Compiler."
+  let entryFc := "machReplay.entryReplay.fc"
+  let helperFcs := "(machReplay.helperReplays.map (·.fc))"
+  let spillPriv := s!"({c}StrictElfDischargeCursor.cursorSpillPriv optReplay.optProg frameCert machReplay x.initStackSp)"
+  let inputAt :=
+    s!"    ∀ (x : {c}LowerObservation.Input) (s : _root_.LeanSVM.SvmState),\n"
+  let atEntry :=
+    s!"      {c}ExecutionContract.RuntimeInputContract x s →\n" ++
+    s!"      x.initStackSp = {c}ExecutionContract.sbpfInitStackSp →\n"
+  let roBound := s!"      x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ _root_.LeanSVM.STACK_MEM_LO.toNat →\n"
+  let fieldTheorems :=
+    "theorem certOptLink : optReplay.rawProg = lowerReplay.target := by kernel_rfl\n" ++
+    "theorem certMachLink : machReplay.prog = optReplay.optProg := by kernel_rfl\n" ++
+    s!"theorem certEntryParams : optReplay.optProg.entry.params = #[{entryParam}] := by kernel_rfl\n" ++
+    "theorem certEntryEnv : spillCert.entry.summary.calleeEntry =\n" ++
+    s!"    \{ entries := [({entryParam}, .inputPtr 0 0)] } := by kernel_rfl\n" ++
+    (if allocates then
+      s!"theorem certAllocSyscalls : {c}HostSafeCert.checkAllocSyscalls optReplay.optProg = true := by\n" ++
+      "  decide +kernel\n" ++
+      s!"theorem certHostAlloc : {c}HostSafeCert.checkHostSafeAlloc frameCert {entryFc}\n" ++
+      s!"    {helperFcs} ({c}ExecutionContract.sbpfInitStackSp.toNat : Int) spillCert\n" ++
+      "    optReplay.optProg = true := by decide +kernel\n" ++
+      "theorem certCellRodata : rawProg.rodata = optReplay.optProg.rodata := by kernel_rfl\n"
+    else
+      "theorem certNoAlloc : lowerReplay.target.allocates = false := by decide +kernel\n") ++
+    s!"theorem certSysRodata{witnessBinder} :\n" ++ inputAt ++ atEntry ++ roBound ++
+    s!"      {c}SpillReachability.SyscallRodataOk spillCert optReplay.optProg x :=\n" ++
+    rodataHostLine ++ "\n" ++
+    s!"theorem certHostSafe{witnessBinder} :\n" ++ inputAt ++ atEntry ++
+    s!"      x.privateRegion = {spillPriv} →\n" ++
+    s!"      {c}RuntimeHostSafety.HostRespectsPrivate {spillPriv}\n" ++
+    "        x.hostState.cpiHandler x.hostState.cpiReturnDataHandler →\n" ++
+    s!"      {c}HostSafeCert.InvokeSafe optReplay.optProg {entryFc}\n        {helperFcs} x →\n" ++
+    s!"      {c}RuntimeHostSafety.HostSafePriv optReplay.optProg {entryFc}\n" ++
+    s!"        {helperFcs}\n        {spillPriv} x :=\n" ++
+    hostSafeLine ++ "\n" ++
+    "theorem certCellClean :\n" ++ inputAt ++
+    s!"      (∃ specs ixLen, {c}ExecutionContract.ValidSerializedInput s x.ptr specs ixLen) →\n" ++
+    "      x.ptr = _root_.LeanSVM.ACC_MEM_LO → x.initMem = s.mem →\n" ++
+    s!"      {c}Proofs.loadBytes x.initMem _root_.LeanSVM.stackCell .b8 = 0 →\n" ++
+    s!"      x.initStackSp = {c}ExecutionContract.sbpfInitStackSp →\n" ++
+    s!"      {c}ProgramRefinement.RodataMirror x.initMem x.rodataBase optReplay.optProg.rodata →\n" ++ roBound ++
+    s!"      {c}CellInvoke.CellCalls lowerReplay.target x →\n" ++
+    s!"      {c}LowerStackCell.CellClean lowerReplay.target x :=\n" ++
+    (if allocates then
+      "    fun _ _ valid ptr memory zero spEq mirror bound calls =>\n" ++
+      s!"      {c}CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
+      "        valid ptr memory zero certCellRodata spEq mirror bound calls\n\n"
+    else
+      "    fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
+      s!"      {c}LowerStackCell.CellClean.of_no_alloc certNoAlloc\n\n")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
@@ -1416,17 +1470,18 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         "theorem syscallWitness : SyscallWitness := fun x s hRic hSp => by\n" ++
         "  rw [hSp]\n" ++
         s!"  exact _root_.LeanSVM.Compiler.ReturnDataDischarge.{witnessRule.getD ""} (by decide +kernel)\n" ++
-        "    (by decide +kernel) (by decide +kernel) hRic.ptrEq\n\n" ++
-        "def fullCert : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n"
-      else "def fullCert (hSys : SyscallWitness) : " ++
-        "_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n")
-    else "def fullCert : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n") ++
+        "    (by decide +kernel) (by decide +kernel) hRic.ptrEq\n\n"
+      else "")
+    else "") ++
+    fieldTheorems ++
+    (if premise then "def fullCert (hSys : SyscallWitness) : " else "def fullCert : ") ++
+    "_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n" ++
     "  let dig := _root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaTail.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
     "    optReplay := optReplay,\n" ++
-    "    hOptLink := (by kernel_rfl),\n" ++
+    "    hOptLink := certOptLink,\n" ++
     "    machineReplay := machReplay,\n" ++
-    "    hMachLink := (by kernel_rfl),\n" ++
+    "    hMachLink := certMachLink,\n" ++
     "    elfBytes := elfBytes,\n" ++
     "    elfReplay := elfReplay,\n" ++
     "    hReadback := elfReadback,\n" ++
@@ -1442,17 +1497,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    spillCert := spillCert,\n" ++
     "    hSpillProgFrame := certSpill,\n" ++
     s!"    entryParam := {entryParam},\n" ++
-    "    hSpillEntryParams := (by kernel_rfl),\n" ++
-    "    hSpillEntryEnv := (by kernel_rfl),\n" ++
-    "    sysRodataOk :=\n" ++ rodataHostLine ++ ",\n" ++
-    "    hostSafe :=\n" ++ hostSafeLine ++ ",\n" ++
-    (if allocates then
-      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound calls =>\n" ++
-      "      _root_.LeanSVM.Compiler.CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
-      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound calls }\n\n"
-    else
-      "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
-      "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
+    "    hSpillEntryParams := certEntryParams,\n" ++
+    "    hSpillEntryEnv := certEntryEnv,\n" ++
+    s!"    sysRodataOk := certSysRodata{witnessArg},\n" ++
+    s!"    hostSafe := certHostSafe{witnessArg},\n" ++
+    "    cellClean := certCellClean }\n\n" ++
     (if premise then "" else
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
