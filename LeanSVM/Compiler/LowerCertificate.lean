@@ -193,21 +193,19 @@ def checkJpMasks (nodes : NodeTable LowerNode) (t : NatTrie Nat) : Bool :=
   t.all (maskNodeOk nodes t) 0 1
 
 /-- A table that was checked against the nodes. -/
-class JpMasks (nodes : NodeTable LowerNode) where
-  table : NatTrie Nat
-  ok : checkJpMasks nodes table = true
+abbrev JpMasks (nodes : NodeTable LowerNode) :=
+  { t : NatTrie Nat // checkJpMasks nodes t = true }
 
-/-- No table: `jpProtected` is then decided from the closure. -/
-instance (priority := low) noJpMasks (nodes : NodeTable LowerNode) : JpMasks nodes := ⟨.leaf, rfl⟩
+/-- No entry. -/
+def JpMasks.empty (nodes : NodeTable LowerNode) : JpMasks nodes := ⟨.leaf, rfl⟩
 
 /-- A lowering certificate: a graph of nodes with an entry and helper bindings. -/
 structure LowerCert where
   nodes   : NodeTable LowerNode
   entry   : Nat
   helpers : Array HelperBinding
-  /-- Registers of the join points, or no entry. Instance-implicit, so a certificate without a
-  table is written `⟨nodes, entry, helpers⟩`. -/
-  [jpMasks : JpMasks nodes]
+  /-- Registers of the join points. With no entry `jpProtected` is decided from the closure. -/
+  jpMasks : JpMasks nodes := JpMasks.empty nodes
 
 /-- Everything a certificate talks about. -/
 structure LowerCtx where
@@ -915,8 +913,8 @@ theorem jpMasksClear_of_all {t : NatTrie Nat} {params : List VReg} {roots : List
 /-- The table of the certificate first, and the closure only if that does not answer. -/
 instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
     Decidable (jpProtected ctx r roots) :=
-  if h : jpMasksClear ctx.cert.jpMasks.table r roots = true then
-    .isTrue (jpProtected_of_masks ctx.cert.jpMasks.ok h)
+  if h : jpMasksClear ctx.cert.jpMasks.val r roots = true then
+    .isTrue (jpProtected_of_masks ctx.cert.jpMasks.property h)
   else
     let ids := jpClosure ctx roots
     show Decidable (jpProtectedFor ctx r roots ids) from inferInstance
@@ -924,18 +922,18 @@ instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
 /-- `jpProtected` for all of `params`, as `edgeCheck` asks it: one test against the united masks of
 the roots, and register by register only if that fails. -/
 def jpProtectedEach (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat)) : Bool :=
-  jpMasksClearAll ctx.cert.jpMasks.table params roots ||
+  jpMasksClearAll ctx.cert.jpMasks.val params roots ||
     params.all (fun pr => decide (jpProtected ctx pr roots))
 
 theorem jpProtectedEach_eq (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat)) :
     jpProtectedEach ctx params roots =
       params.all (fun pr => decide (jpProtected ctx pr roots)) := by
   unfold jpProtectedEach
-  cases h : jpMasksClearAll ctx.cert.jpMasks.table params roots with
+  cases h : jpMasksClearAll ctx.cert.jpMasks.val params roots with
   | false => rfl
   | true =>
     exact (List.all_eq_true.2 (fun pr hpr => decide_eq_true (jpProtected_of_masks
-      ctx.cert.jpMasks.ok (jpMasksClear_of_all h hpr)))).symm
+      ctx.cert.jpMasks.property (jpMasksClear_of_all h hpr)))).symm
 
 /-- Local execution with opaque hardware calls. Callee registers have a separate scope. -/
 inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop
@@ -1959,19 +1957,19 @@ theorem witness_links_ok : checkNodeLinks witnessCtx = true := by decide
 
 /-- Witness 2: a dangling successor index is rejected. -/
 theorem witness_dangling_succ_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := JpMasks.empty _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [99] }] } } = false := by decide
 
 /-- Witness 3: a statement index beyond the block is rejected. -/
 theorem witness_bad_stmt_idx_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := JpMasks.empty _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 5⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
 /-- Witness 3b: a nonexistent block is rejected. -/
 theorem witness_bad_block_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := JpMasks.empty _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 7, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -1982,7 +1980,7 @@ theorem witness_bad_helper_rejected :
 
 /-- Witness 5: a dangling join-point node index is rejected. -/
 theorem witness_bad_jp_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := JpMasks.empty _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [(3, 42)]
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -2145,7 +2143,7 @@ def nestedNodeInner : LowerNode :=
     callDepth? := none, rule := .control, succs := [0] }
 
 def nestedCtx : LowerCtx :=
-  { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[nestedNodeOuter, nestedNodeInner] } }
+  { witnessCtx with cert := { witnessCert with jpMasks := JpMasks.empty _, nodes := .ofArray #[nestedNodeOuter, nestedNodeInner] } }
 
 theorem nested_outer_rel (st : IRState) :
     JpEnvRel nestedCtx [(1, 0)] [(1, nestedOuter)] st := by

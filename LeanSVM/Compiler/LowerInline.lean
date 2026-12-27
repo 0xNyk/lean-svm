@@ -2593,7 +2593,10 @@ def inlineTarget : Program :=
   { entry := { name := "inline", params := #[0], blocks := #[inlineBlk] }
     rodata := ByteArray.empty }
 def inlineCtx : LowerCtx :=
-  ⟨inlineSource, [], inlineTarget, ⟨#[inlineNode0, inlineNode1, inlineNode2, inlineNode3], 0, #[]⟩⟩
+  ⟨inlineSource, [], inlineTarget,
+    { nodes := #[inlineNode0, inlineNode1, inlineNode2, inlineNode3]
+      entry := 0
+      helpers := #[] }⟩
 theorem inline_checked :
     checkMonoProgram inlineSource = true ∧ checkProgramCFG inlineTarget = true ∧
     checkNodeLinks inlineCtx = true ∧ checkInline inlineCtx inlineNode0 = true ∧
@@ -2640,7 +2643,7 @@ def multiTarget : Program :=
                blocks := #[{ id := 0, stmts := #[.constImm 1 0], term := .ret 1 }] }
     rodata := ByteArray.empty }
 
-def multiCtx : LowerCtx := ⟨multiSource, [], multiTarget, ⟨multiNodes, 0, #[]⟩⟩
+def multiCtx : LowerCtx := ⟨multiSource, [], multiTarget, { nodes := multiNodes, entry := 0, helpers := #[] }⟩
 
 /-- Kernel checks validate every node, including both constructors and the separate return. -/
 theorem multi_checked :
@@ -2660,7 +2663,7 @@ theorem multi_entry_shape :
 /-- Corrupt only the callee return edge, keeping the call and both constructors intact. -/
 def multiBadCtx : LowerCtx :=
   { multiCtx with cert := { multiCtx.cert with
-      jpMasks := noJpMasks _, nodes := multiNodes.modify 3 fun n => { n with succs := [5] } } }
+      jpMasks := JpMasks.empty _, nodes := multiNodes.modify 3 fun n => { n with succs := [5] } } }
 
 /-- Entry acceptance does not bypass independent return validation. -/
 theorem multi_bad_return_rejected :
@@ -2672,7 +2675,7 @@ theorem multi_bad_return_rejected :
 theorem multi_bad_destination_rejected :
     let ctx := { multiCtx with
       cert := { multiCtx.cert with
-      jpMasks := noJpMasks _
+      jpMasks := JpMasks.empty _
       nodes := multiNodes.modify 1 fun n => { n with kont := .direct (some (4, 99)) } } }
     checkInline ctx multiNodes[0] = false := by
   decide
@@ -2707,7 +2710,9 @@ def tailTarget : Program :=
     rodata := ByteArray.empty }
 def tailCtx : LowerCtx :=
   ⟨tailSource, [], tailTarget,
-    ⟨#[tailNode0, tailNode1, tailNode2, tailNode3, tailNode4, tailNode5, tailNode6], 6, #[]⟩⟩
+    { nodes := #[tailNode0, tailNode1, tailNode2, tailNode3, tailNode4, tailNode5, tailNode6]
+      entry := 6
+      helpers := #[] }⟩
 theorem tail_checked :
     checkMonoProgram tailSource = true ∧ checkProgramCFG tailTarget = true ∧
     checkNodeLinks tailCtx = true ∧ LowerControl.checkControl tailCtx tailNode0 = true ∧

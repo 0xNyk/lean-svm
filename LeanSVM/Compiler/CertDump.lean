@@ -40,6 +40,7 @@ namespace LeanSVM.Compiler.CertDump
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerCertificate
 open MachineReplayFast HostSafeCert StrictElfDischargeCursor
+open LeanSVM.Compiler.OptimizeProofs (NatTrie)
 
 deriving instance Repr for LeanSVM.Compiler.CellNormal.Facts
 
@@ -966,6 +967,93 @@ private def packData (limit : Nat) (texts : List String) : List String :=
     else (done, last ++ t)
   (if last.isEmpty then done else last :: done).reverse
 
+/-- A certificate writes the table of join point registers when some node captures more join points
+than this, counting those that these capture. Without the table the kernel computes that closure at
+every node that writes a register. -/
+private def jpTableAbove : Nat := 32
+
+private def regBits (m : Nat) (rs : List Nat) : Nat := rs.foldl (fun m r => m ||| (1 <<< r)) m
+
+/-- The registers that `avoids` inspects, as bits. -/
+private partial def repRegs : VarRep → Nat
+  | .joinedStep tag payload => regBits 0 [tag, payload]
+  | .joinedPair tag v1 v2 => regBits 0 [tag, v1, v2]
+  | .joinedStruct tag okRep errReg => regBits (repRegs okRep) [tag, errReg]
+  | .reg s | .boolReg s => regBits 0 [s]
+  | .ctorTag _ fs => fs.foldl (fun m f => m ||| repRegs f) 0
+  | _ => 0
+
+/-- The number of join points in `seen` and those that the ones in `work` capture. -/
+private partial def closureSize (kids : Nat → List Nat) : List Nat → Std.HashSet Nat → Nat
+  | [], seen => seen.size
+  | j :: work, seen =>
+    let new := ((kids j).filter (!seen.contains ·)).eraseDups
+    closureSize kids (new ++ work) (seen.insertMany new)
+
+private def capturedBy (c : LowerCert) (i : Nat) : List Nat :=
+  (c.nodes[i]?).map (fun n => n.jpMap.map Prod.snd) |>.getD []
+
+/-- The entries of the table of `c`: for each join node the registers of its closure. -/
+private def jpMaskEntries (c : LowerCert) : List (Nat × Nat) := Id.run do
+  let nodes := c.nodes.toList
+  let joins := (nodes.foldl (init := (∅ : Std.HashSet Nat)) fun s n =>
+    n.jpMap.foldl (fun s q => s.insert q.2) s).toList.toArray.qsort (· > ·) |>.toList
+  let mut masks : Std.HashMap Nat Nat := Std.HashMap.ofList <| joins.map fun j =>
+    (j, ((c.nodes[j]?).map fun n => n.varMap.foldl (fun m p => m ||| repRegs p.2) 0).getD 0)
+  let mut changed := true
+  while changed do
+    changed := false
+    for j in joins do
+      let old := masks.getD j 0
+      let new := (capturedBy c j).foldl (fun m k => m ||| masks.getD k 0) old
+      if new != old then
+        masks := masks.insert j new
+        changed := true
+  return joins.map fun j => (j, masks.getD j 0)
+
+private def renderTrie : NatTrie Nat → String
+  | .leaf => ".leaf"
+  | .node h e o =>
+    let here := match h with
+      | none => ".none"
+      | some m => s!"(.some 0x{String.ofList (Nat.toDigits 16 m)})"
+    s!"(.node {here}\n {renderTrie e}\n {renderTrie o})"
+
+/-- The table in parts of `depth` levels, each checked by a theorem of its own: the definitions, then
+the theorems. `key` and `scale` say which numbers the part holds (`NatTrie.all`). -/
+private def renderJpPart (check : String) : Nat → String → Nat → Nat → NatTrie Nat →
+    List String × List String
+  | depth, name, key, scale, t =>
+    let trie := "_root_.LeanSVM.Compiler.OptimizeProofs.NatTrie"
+    let stmt := s!"theorem jpOk{name} : {trie}.all {check} jpT{name} {key} {scale} = true :="
+    match depth, t with
+    | d + 1, .node h e o =>
+      let (ed, et) := renderJpPart check d (name ++ "0") key (2 * scale) e
+      let (od, ot) := renderJpPart check d (name ++ "1") (key + scale) (2 * scale) o
+      let here := match h with
+        | none => ".none"
+        | some m => s!"(.some 0x{String.ofList (Nat.toDigits 16 m)})"
+      (ed ++ od ++ [s!"def jpT{name} : {trie} _root_.Nat :=\n  .node {here} jpT{name}0 jpT{name}1\n"],
+       et ++ ot ++ [stmt ++ s!"\n  {trie}.all_node (by decide +kernel) jpOk{name}0 jpOk{name}1\n"])
+    | _, _ =>
+      ([s!"def jpT{name} : {trie} _root_.Nat := data_term%\n  {renderTrie t}\n"],
+       [stmt ++ " by\n  decide +kernel\n"])
+
+/-- The table of join point registers of `c` and its checks, or `none` if all closures are small. -/
+private def renderJpMasks (c : LowerCert) : Option String :=
+  let big := c.nodes.toList.any fun n =>
+    let ids := (n.jpMap.map Prod.snd).eraseDups
+    closureSize (capturedBy c) ids (Std.HashSet.ofList ids) > jpTableAbove
+  if !big then none
+  else
+    let table := (jpMaskEntries c).foldl (fun t (j, m) => NatTrie.insert m 64 j t) NatTrie.leaf
+    let nodes := "⟨nodeBlocks, nodeBlocks_full⟩"
+    let pre := "_root_.LeanSVM.Compiler.LowerCertificate."
+    let (defs, thms) := renderJpPart s!"({pre}maskNodeOk {nodes} jpT)" 3 "" 0 1 table
+    some <| "-- The registers of each join point with those it captures (`checkJpMasks`).\n" ++
+      "\n".intercalate defs ++ "\n" ++ "\n".intercalate thms ++ "\n" ++
+      s!"def jpMasks : {pre}JpMasks {nodes} :=\n  ⟨jpT, jpOk⟩\n\n"
+
 /-- The data of the lowering certificate: `src` and `vars` are the shared definitions, `blocks` one text
     per block of nodes, which needs both, `mono` is `monoProg` and `cert` is `lowerCert` from its blocks. -/
 private structure LowerText where
@@ -973,6 +1061,8 @@ private structure LowerText where
   mono : String
   vars : String
   blocks : List String
+  /-- With a table of join point registers, `nodeBlocks` and the table, which need the blocks. -/
+  masks : String
   cert : String
 
 /-- `monoProg` and `lowerCert`. A node is written in its block; `named` are the nodes that something
@@ -1015,6 +1105,7 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
   -- `rest_b` is the nodes from block `b` on: the walk over all of them.
   let rests := (List.range blockCount).reverse.map fun b =>
     s!"def rest_{b} : {ty} :=\n  block_{b} ++ rest_{b + 1}"
+  let masked := renderJpMasks c
   let hs := c.helpers.toList.map renderHelperBinding
   let hsStr :=
     if hs.isEmpty then "#[]"
@@ -1023,10 +1114,12 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
     mono := inline srcText #[] monoText,
     vars := "\n".intercalate varDefs.toList ++ "\n\n",
     blocks,
-    cert := s!"{blockList}\n\n" ++
+    masks := (masked.map (s!"{blockList}\n\n" ++ ·)).getD "",
+    cert := (if masked.isSome then "" else s!"{blockList}\n\n") ++
       s!"def rest_{blockCount} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
       "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-        s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩" }
+        s!"\{ nodes := ⟨nodeBlocks, nodeBlocks_full⟩, entry := {c.entry},\n    helpers := {hsStr}" ++
+        (if masked.isSome then ",\n    jpMasks := jpMasks }" else " }") }
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. The last list proves those tables, one field each. -/
@@ -1782,9 +1875,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     lowerPre
   let numbered (stem : String) (needs : List String) (texts : List String) :=
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
+  let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)
   let data : List (String × List String × String) :=
     [("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
-    numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks) ++
+    nodeParts ++
+    [("jpMasks", nodeParts.map (·.1), lowerText.masks)] ++
     [("spill", [], spillData), ("cell", ["programs"], cellData)] ++
     numbered "regFacts" ["programs"] (packData factModuleBytes regText.data) ++
     numbered "narrowFacts" ["programs"] (packData factModuleBytes narrowText.data)
