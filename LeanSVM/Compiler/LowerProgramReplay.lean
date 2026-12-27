@@ -346,6 +346,7 @@ theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     (clean : CellClean ctx.target x)
     (h : checkCellNode rf.cert nf.cert ctx n = true) :
     NodeStep rf.cert nf.cert ctx x n := by
+  unfold checkCellNode checkCellNodeOf at h
   obtain alloc | rest := Bool.or_eq_true_iff.mp h
   · exact node_alloc rf nf alloc
   simp only [Bool.and_eq_true, decide_eq_true_eq] at rest

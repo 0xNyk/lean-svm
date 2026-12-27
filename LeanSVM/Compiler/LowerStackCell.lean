@@ -454,21 +454,22 @@ def isExtern : MonoCode → Bool
   | _ => false
 
 /-- A node is either an `alloc`, or takes no buffer: then a load or store has the memory shape and a syscall the
-syscall shape, which give the IR operands, and a checked simulation. -/
-def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
-    (n : LowerNode) : Bool :=
+syscall shape, which give the IR operands, and a checked simulation. `abi` is that last check, in one of its two
+forms. -/
+def checkCellNodeOf (abi : Bool) (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkAllocCell rf ctx n ||
     (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
-      (checkABICoreFactsCert rf nf ctx n || checkSafeSyscallABI ctx n))
+      (abi || checkSafeSyscallABI ctx n))
+
+def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+    (n : LowerNode) : Bool :=
+  checkCellNodeOf (checkABICoreFactsCert rf nf ctx n) rf ctx n
 
 /-- `checkCellNode` reading the per-program tables instead of scanning all nodes at each node. -/
 def checkCellNodeWith (tbl : ABITables) (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
     (n : LowerNode) : Bool :=
-  checkAllocCell rf ctx n ||
-    (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
-      (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
-      (checkABICoreFactsCertWithTbl tbl rf nf ctx n || checkSafeSyscallABI ctx n))
+  checkCellNodeOf (checkABICoreFactsCertWithTbl tbl rf nf ctx n) rf ctx n
 
 /-- A certificate proves its tables field by field, each in a declaration of its own. -/
 theorem ABITables.eq_of_fields {a b : ABITables} (modes : a.modes = b.modes)
