@@ -646,6 +646,53 @@ private def renderByteSize (name : String) (ba : ByteArray) : String :=
     let lens := ", ".intercalate ((List.range count).map fun i => s!"{name}Len_{i}")
     s!"  simp only [_root_.List.size_toArray, _root_.List.length_append, {lens}]\n"
 
+/-- SHA-256 of `ba`, which `renderByteDefs` wrote as `name`: one kernel check for each piece and a chain over
+    them, so that the kernel never holds the run over the whole file. The states between the pieces are computed
+    here and only checked there. -/
+def renderShaPieces (name : String) (ba : ByteArray) : String :=
+  let count := max 1 ((ba.size + bytePiece - 1) / bytePiece)
+  let last := count - 1
+  let bytes := ba.data.toList
+  let ns := "_root_.LeanSVM.Compiler.CertificateSHA256Chunks."
+  let v := "_root_.LeanSVM.Verify."
+  let state (st : Verify.Sha256State) : String :=
+    s!"⟨{st.a}, {st.b}, {st.c}, {st.d}, {st.e}, {st.f}, {st.g}, {st.h}⟩"
+  let (before, atTail) := (List.range last).foldl (init := (([] : List Verify.Sha256State), Verify.sha256InitState))
+    fun (seen, st) k =>
+      (seen ++ [st], Verify.sha256CompressBlocks (bytePiece / 64) ((bytes.drop (k * bytePiece)).take bytePiece) st)
+  let tail := bytes.drop (last * bytePiece) ++ CertificateSHA256Chunks.sha256PadSuffix ba.size
+  let final := Verify.sha256CompressBlocks (tail.length / 64) tail atTail
+  let stateDefs := "".intercalate ((before ++ [atTail, final]).zipIdx.map fun (st, k) =>
+    s!"def shaState_{k} : {v}Sha256State :=\n  {state st}\n")
+  let pieces := "".intercalate ((List.range last).map fun k =>
+    s!"def shaPiece_{k} : {ns}SHA256Chunk :=\n" ++
+    s!"  ⟨{name}_{k}, {bytePiece / 64}, shaState_{k}, shaState_{k + 1}, {name}Len_{k}, (by kernel_rfl)⟩\n" ++
+    s!"theorem shaPieceBytes_{k} : shaPiece_{k}.bytes = {name}_{k} := _root_.rfl\n")
+  let rec tree (fuel lo hi : Nat) : String :=
+    match fuel with
+    | 0 => s!"shaPiece_{lo}"
+    | f + 1 =>
+      if hi - lo ≤ 1 then s!"shaPiece_{lo}"
+      else
+        let mid := (lo + hi) / 2
+        s!"({ns}SHA256Chunk.compose {tree f lo mid}\n    {tree f mid hi} (by kernel_rfl))"
+  let body := if last == 0 then s!"{ns}SHA256Chunk.empty {v}sha256InitState" else tree last 0 last
+  let simps := ", ".intercalate (["shaBody", s!"{ns}SHA256Chunk.compose", s!"{ns}SHA256Chunk.empty",
+    name, "_root_.List.nil_append", "_root_.List.append_assoc"] ++
+    (List.range last).map fun k => s!"shaPieceBytes_{k}")
+  stateDefs ++ pieces ++
+  s!"def shaTail : {ns}SHA256Chunk :=\n" ++
+  s!"  ⟨{name}_{last} ++ {ns}sha256PadSuffix {ba.size}, {tail.length / 64}, shaState_{last}, shaState_{count},\n" ++
+  "   (by decide +kernel), (by kernel_rfl)⟩\n" ++
+  s!"def shaBody : {ns}SHA256Chunk :=\n  {body}\n" ++
+  "set_option linter.unusedSimpArgs false in\n" ++
+  s!"theorem shaForm : _root_.ByteArray.mk (shaBody.bytes ++ {name}_{last}).toArray = {name} := by\n" ++
+  s!"  simp only [{simps}]\n" ++
+  s!"def shaTrace : {ns}SHA256Trace {name}\n" ++
+  s!"    (_root_.ByteArray.mk ({v}sha256StateToBytes shaTail.finalState).toArray) :=\n" ++
+  s!"  shaForm ▸ {ns}SHA256Trace.ofBodyAndTail shaBody shaTail {name}_{last} _\n" ++
+  "    (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) _root_.rfl\n\n"
+
 private def renderMonoRodata (ro : LowerSemantics.MonoRodata) : String :=
   let items := ro.map fun (addr, ba) =>
     let bytes := ba.data.toList.map fun b => toString b.toNat
@@ -1244,17 +1291,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   -- The bytes of the ELF as a literal, and what is evaluated on them.
   let elfDefs :=
     renderByteDefs "elfBytes" res.elfBytes ++
-    "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
-    "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
-    "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64)\n" ++
-    "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
+    renderShaPieces "elfBytes" res.elfBytes ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by\n" ++
     renderByteSize "elfBytes" res.elfBytes ++
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
-    "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
+    "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaTail.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n"
   let textDefs :=
     "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
@@ -1356,7 +1398,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       else "def fullCert (hSys : SyscallWitness) : " ++
         "_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n")
     else "def fullCert : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n") ++
-    "  let dig := _root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
+    "  let dig := _root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaTail.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
     "    optReplay := optReplay,\n" ++
     "    hOptLink := (by kernel_rfl),\n" ++
@@ -1366,7 +1408,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    elfReplay := elfReplay,\n" ++
     "    hReadback := elfReadback,\n" ++
     "    elfSha256 := dig,\n" ++
-    "    shaTrace := ⟨shaChunk, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩,\n" ++
+    "    shaTrace := shaTrace,\n" ++
     s!"    expectedSize := {res.elfBytes.size},\n" ++
     s!"    expectedSha256Hex := {reprStr shaHex},\n" ++
     "    hSize := certSize,\n" ++
