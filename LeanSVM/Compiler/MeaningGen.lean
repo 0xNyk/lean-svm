@@ -1,4 +1,6 @@
 import LeanSVM.Compiler.MeaningDecls
+import Std.Data.HashSet
+import Std.Data.HashMap
 import LeanSVM.Compiler.MeaningOps
 import LeanSVM.Compiler.Meaning
 
@@ -239,16 +241,24 @@ private def rhsVars : MonoRhs → List MonoVar
   | .ctor _ as | .app _ as | .externCall _ as => atomVars as
   | .proj _ v => [v]
 
-/-- The variables a block reads and does not bind. `cap` gives what the joins around it read. -/
+/-- `xs` without what is in `seen` or comes twice, first places kept: `List.eraseDups` in one pass. -/
+private def uniq (xs : List MonoVar) (seen : Std.HashSet MonoVar := ∅) : List MonoVar :=
+  (xs.foldl (init := (seen, ([] : List MonoVar))) fun (seen, out) x =>
+    if seen.contains x then (seen, out) else (seen.insert x, x :: out)).2.reverse
+
+/-- The variables a block reads and does not bind. `cap` gives what the joins around it read. The lists have no
+variable twice, so a block's own reads go in front of what follows without going through it again. -/
 private partial def freeVars (cap : List (MonoVar × List MonoVar)) : MonoCode → List MonoVar
-  | .letBind v r b => (rhsVars r ++ (freeVars cap b).filter (· != v)).eraseDups
+  | .letBind v r b =>
+    let here := uniq (rhsVars r)
+    here ++ (freeVars cap b).filter fun x => x != v && !here.contains x
   | .jp j ps jb b =>
     let own := (freeVars cap jb).filter (!ps.contains ·)
-    (freeVars ((j, own) :: cap) b ++ own).eraseDups
-  | .jmp j as => (atomVars as ++ (cap.lookup j).getD []).eraseDups
+    uniq (freeVars ((j, own) :: cap) b ++ own)
+  | .jmp j as => uniq (atomVars as ++ (cap.lookup j).getD [])
   | .cases s alts d =>
-    (s :: (alts.flatMap fun (_, ps, b) => (freeVars cap b).filter (!ps.contains ·)) ++
-      (d.map (freeVars cap)).getD []).eraseDups
+    uniq (s :: (alts.flatMap fun (_, ps, b) => (freeVars cap b).filter (!ps.contains ·)) ++
+      (d.map (freeVars cap)).getD [])
   | .ret v => [v]
   | .unreach => []
 
@@ -1312,9 +1322,21 @@ private partial def zeroCode (own : List Own) (zeros : List MonoVar) : MonoCode 
 /-- The places below `words` of the parameters of `d` whose words reach a failure as its code. -/
 private def codePlaces (own : List Own) (d : MonoDecl) (words : Nat) : List Nat :=
   let (uses, passed) := codeUses own d [] d.body
-  let codes := (List.range passed.length).foldl (init := uses.eraseDups) fun codes _ =>
-    passed.foldl (init := codes) fun codes (x, y) =>
-      if codes.contains y && !codes.contains x then x :: codes else codes
+  -- What is passed on as each variable, and then every variable that one of `uses` comes from.
+  let sources : Std.HashMap MonoVar (List MonoVar) :=
+    passed.foldl (init := ∅) fun m (x, y) => m.insert y (x :: m.getD y [])
+  let codes : Std.HashSet MonoVar := Id.run do
+    let mut codes : Std.HashSet MonoVar := ∅
+    let mut todo := uses
+    repeat
+      match todo with
+      | [] => break
+      | y :: rest =>
+        todo := rest
+        unless codes.contains y do
+          codes := codes.insert y
+          todo := sources.getD y [] ++ todo
+    return codes
   (List.range words).filter fun i => (d.params[i]?).any codes.contains
 
 /-- The jumps to join points, each with the definitions above it. -/
