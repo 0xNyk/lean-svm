@@ -240,6 +240,19 @@ private def proofImports (readBack : Bool) : String :=
   "import LeanSVM.Compiler.ReturnDataDischarge\n" ++
   "import LeanSVM.Svm.ElfStepBridge\n"
 
+/-- What the certificate of a program that calls others imports besides. -/
+private def callImports : String := "import LeanSVM.Verify.CpiSafeTactic\n"
+
+/-- The library's modules that `text` imports. -/
+private def libraryImports (text : String) : List String :=
+  (text.splitOn "\n").filterMap fun line =>
+    if line.startsWith "import LeanSVM." then some (line.drop "import ".length).toString else none
+
+/-- Every module of the library that a certificate or a read-back can import. `CertImports` imports them
+    all, so that `lake build lean-svm` builds them. -/
+def everyImport : List String :=
+  libraryImports (proofImports true ++ callImports ++ CertDump.importLines "" true)
+
 /-- The most modules that the theorems beside the lowering chunks are spread over. There are more of them
     than are compiled at a time, so that one dear module does not hold back the rest. -/
 private def sideModules : Nat := 32
@@ -310,7 +323,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   if calls && meaning.isNone then
     throw s!"a program that calls others has to be read back: {whyNot.getD ""}"
   let imports := proofImports meaning.isSome ++
-    (if calls then "import LeanSVM.Verify.CpiSafeTactic\n" else "")
+    (if calls then callImports else "")
   let tail := rest ++
     dischargeSection entryStr defs param so (statesCertifiedElf res) calls meaning ++ footer
   let count := min jobs parts.chunks.length
@@ -439,6 +452,13 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     | .error e =>
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
+  -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
+  let written := mods.base.toList ++ mods.chunks
+  let unlisted := (mods.final :: written.map (·.2)).flatMap libraryImports |>.filter fun m =>
+    m != targetMod && !everyImport.contains m
+  unless unlisted.isEmpty do
+    IO.eprintln s!"kernel-proof FAIL ({entry}): the certificate imports {unlisted.eraseDups}, not in `everyImport`"
+    return 1
   let dir : System.FilePath :=
     ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
   -- Process ids are reused, so drop anything an earlier run left here.
