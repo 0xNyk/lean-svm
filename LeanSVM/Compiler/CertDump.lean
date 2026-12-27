@@ -701,7 +701,7 @@ private def renderMonoRodata (ro : LowerSemantics.MonoRodata) : String :=
   wrapLines 2 116 ("[" ++ String.intercalate ", " items ++ "]")
 
 private def renderProgram (p : Program) : String :=
-  "{\n" ++
+  "data_term% {\n" ++
   "  entry :=\n" ++ fmtCompact 4 (reprStr p.entry) ++ ",\n" ++
   "  helpers :=\n" ++ fmtCompact 4 (reprStr p.helpers) ++ ",\n" ++
   "  rodata :=\n" ++ renderByteArray 4 p.rodata ++ ",\n" ++
