@@ -781,6 +781,10 @@ def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Ste
     let f := result.expr.appFn!
     let rest : Simp.Result := { expr := .app f k'.expr, proof? := ← k'.proof?.mapM (mkCongrArg f ·) }
     return .done (← result.mkEqTrans rest)
+  -- By delta: its equation would have `simp` check the proof that it takes, which computes the source.
+  if e.getAppFn.isConstOf `LeanSVM.Verify.DslEvent.verifiedBody && e.getAppNumArgs ≥ 4 then
+    let a := e.getAppArgs
+    return .visit { expr := (mkAppN a[1]! (a.extract 4 a.size)).headBeta }
   if let some e' ← field? defs e then return .visit { expr := e' }
   if ← isDescription e then return .done { expr := e }
   if let some e' ← otherMonad? e then return .visit { expr := e' }
@@ -1117,6 +1121,9 @@ def compared (c : Expr) : MetaM (Array Expr) :=
   c.getAppArgs.filterM fun e => do
     if e.hasLooseBVars || (e.find? (·.isAppOf ``ite)).isNone then return false else isWord e
 
+/-- The variables of `e`, in a fixed order. -/
+def variables (e : Expr) : Array Name := (collectFVars {} e).fvarIds.map (·.name) |>.qsort Name.lt
+
 /-- `f` with the tests in it written as `known` writes them: the same word can have its `if`s at other places there, and
 then the test does not look decided. -/
 def writtenAsKnown (known : Array Fact) (f : Fact) : SameM Fact := do
@@ -1136,6 +1143,8 @@ def writtenAsKnown (known : Array Fact) (f : Fact) : SameM Fact := do
   for e in tests.toList.eraseDups do
     if words.contains e || (out.expr.find? (· == e)).isNone then continue
     for w in words do
+      -- Only words over the same variables are compared: comparing all pairs takes most of a block's limit.
+      unless variables e == variables w do continue
       if let some h ← byTests? e w 8 then
         out ← out.mkEqTrans (← replaceBy #[(e, w, h)] out.expr)
         break
@@ -1216,7 +1225,9 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
   if ← withReducible <| isDefEq l r then g.assign (← mkEqRefl l); return
   let inner? (e : Expr) : Bool := (innerCondition? e).isSome
   let fallback : SameM Unit := do
-    if asWritten then throwTacticEx `svm_same g "values differ"
+    -- A constant truth value against a test is small. Refusing it would leave the split to the whole goal around it.
+    let truth (e : Expr) : Bool := e.isConstOf ``Bool.true || e.isConstOf ``Bool.false
+    if asWritten && !(truth l || truth r) then throwTacticEx `svm_same g "values differ"
     -- One side has failed already: that is right only if this cannot happen.
     if l.isAppOf ``SolanaM.fail && (bindParts? r).isSome || r.isAppOf ``SolanaM.fail && (bindParts? l).isSome then
       return ← closeOrFail g
@@ -1582,7 +1593,10 @@ partial def walk (g : MVarId) : SameM Unit := do
     unless l'.expr == l do return ← walk (← change g l' { expr := r })
     if let some g ← oneJump? g then return ← walk g
     let a := l.getAppArgs
-    return ← onCondition a[1]! (fun h1 h0 => app ``walk_ite #[none, a[1]!, a[2]!, none, none, none, h1, h0])
+    -- Put together directly: `mkAppOptM` compares the types of the two branches with the arguments, which can take
+    -- most of the block's limit.
+    return ← onCondition a[1]! (fun h1 h0 => pure
+      (mkAppN (mkConst ``walk_ite) #[a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, r, h1, h0]))
       a[3]! a[4]!
   if r.isAppOfArity ``ite 5 then
     -- The condition may be known, or the compiler merged the branches.
