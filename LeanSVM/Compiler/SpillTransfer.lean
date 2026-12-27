@@ -8082,13 +8082,19 @@ def fitHdrSafeBox (acc0NonDup : Bool) (a b : SpillVal) : Bool :=
   | .inputPtr l h, .callerBox _ n .hdrSafe =>
       acc0NonDup && decide (0 < n) && isAcc0BodySpan l h n
   | _, _ => false
+/-- A pointer into an `alloc` buffer as a box. The buffer is above the frames of 32 calls (offset `0x20000` of the
+entry frame), and the `n` bytes are inside it. -/
+def regionPtrFitsBox : SpillVal → SpillVal → Bool
+  | .regionPtr bl bh l h, .callerBox _ n _ =>
+      decide (0 < n ∧ 0x20000 ≤ bl ∧ bl ≤ l ∧ l ≤ h ∧ h + (n : Int) ≤ bh ∧ bh ≤ regionTop)
+  | _, _ => false
 def spillValLeCall (boxCtx? : Option BoxCallCtx) (written : List (Int × Int))
     (maxAcc : Nat := 0) (acc0NonDup : Bool := false) : SpillVal → SpillVal → Bool :=
   match boxCtx? with
   | none => fun a b => SpillVal.le a b || fitSomeAcc maxAcc a b || fitHdrSafeBox acc0NonDup a b
   | some (spLo, spHi, ancSpills, allSpills) =>
       fun a b => SpillVal.le a b || fitSomeAcc maxAcc a b || fitHdrSafeBox acc0NonDup a b ||
-        stackPtrFitsCallerBox spLo spHi ancSpills allSpills written a b
+        stackPtrFitsCallerBox spLo spHi ancSpills allSpills written a b || regionPtrFitsBox a b
 def callFixedIdxArg (maxAcc : Nat) (cv tv : SpillVal)
     (valLe : SpillVal → SpillVal → Bool := SpillVal.le) : Option (Option Nat) :=
   match tv with
@@ -9134,6 +9140,33 @@ private theorem fitSomeAcc_modelsWalk {ws : SpillWalkSpec} {k maxAcc : Nat} {sp 
     simp only [decide_eq_true_eq] at hFit
     exact ⟨idx, Nat.lt_of_lt_of_le hFit hMax, fun h => Bool.noConfusion h, hMod.2.2.2⟩
   · exact Bool.noConfusion hFit
+private theorem regionPtrFitsBox_models {sp frameLo : Int} {a b : SpillVal} {w : UInt64}
+    (h : regionPtrFitsBox a b = true) (hMod : a.Models sp frameLo w) : b.Models sp frameLo w := by
+  unfold regionPtrFitsBox at h
+  split at h
+  · rename_i bl bh l h' cl n z
+    obtain ⟨-, hFloor, hbl, -, hFit, hTop⟩ := of_decide_eq_true h
+    simp only [regionTop] at hTop
+    simp only [SpillVal.Models, spillAddr] at hMod ⊢
+    obtain ⟨hLoF, -, -, hw1, hw2⟩ := hMod
+    exact ⟨by omega, by omega, Or.inr (Or.inr ⟨by omega, by omega, by omega⟩), fun _ => by omega⟩
+  · exact Bool.noConfusion h
+private theorem regionPtrFitsBox_modelsWalk {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {a b : SpillVal}
+    {w : UInt64} (h : regionPtrFitsBox a b = true) (hMod : a.ModelsWalk ws k sp frameLo w) :
+    b.ModelsWalk ws k sp frameLo w := by
+  have fit := h
+  unfold regionPtrFitsBox at h
+  split at h
+  · rename_i bl bh l h' cl n z
+    have hA : (SpillVal.regionPtr bl bh l h').Models sp frameLo w := hMod
+    have hB := regionPtrFitsBox_models fit hA
+    obtain ⟨-, hFloor, hbl, -, hFit, hTop⟩ := of_decide_eq_true h
+    simp only [regionTop] at hTop
+    simp only [SpillVal.Models, spillAddr] at hA
+    cases z
+    case hdrSafe => exact ⟨hB, belowAcc_not_walkHeader (by omega)⟩
+    all_goals exact hB
+  · exact Bool.noConfusion h
 private theorem spillValLeCall_models {sp frameLo : Int} {boxCtx? : Option BoxCallCtx}
     {written : List (Int × Int)} {a b : SpillVal} {w : UInt64}
     (hBoxSp : ∀ ctx, boxCtx? = some ctx → ctx.1 + 4096 ≤ sp ∧ sp ≤ ctx.2.1 + 4096)
@@ -9146,10 +9179,11 @@ private theorem spillValLeCall_models {sp frameLo : Int} {boxCtx? : Option BoxCa
   | some ctx =>
     simp only [spillValLeCall, hCtx, fitSomeAcc_zero, fitHdrSafeBox_false, Bool.or_false,
       Bool.or_eq_true] at hLe
-    rcases hLe with hS | hB
+    rcases hLe with (hS | hB) | hR
     · exact spillVal_le_sound sp frameLo a b w hS hMod
     · have ⟨hLo, hHi⟩ := hBoxSp ctx hCtx
       exact stackPtrFitsCallerBox_models hLo hHi hB hMod
+    · exact regionPtrFitsBox_models hR hMod
 private theorem spillValLeCall_modelsWalk {ws : SpillWalkSpec} {k maxAcc : Nat} {acc0Nd : Bool}
     {sp frameLo : Int} {boxCtx? : Option BoxCallCtx} {written : List (Int × Int)} {a b : SpillVal} {w : UInt64}
     (hMax : maxAcc ≤ ws.accs.length)
@@ -9166,7 +9200,9 @@ private theorem spillValLeCall_modelsWalk {ws : SpillWalkSpec} {k maxAcc : Nat} 
     · exact fitHdrSafeBox_modelsWalk hAcc0 hH hMod
   | some ctx =>
     simp only [spillValLeCall, hCtx, Bool.or_eq_true] at hLe
-    rcases hLe with ((hS | hF) | hH) | hB
+    rcases hLe with (((hS | hF) | hH) | hB) | hR
+    rotate_right
+    · exact regionPtrFitsBox_modelsWalk hR hMod
     · exact spillVal_le_sound_walk ws k sp frameLo a b w hS hMod
     · exact fitSomeAcc_modelsWalk hMax hF hMod
     · exact fitHdrSafeBox_modelsWalk hAcc0 hH hMod

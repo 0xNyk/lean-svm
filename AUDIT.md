@@ -70,8 +70,11 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
   syscalls and, as follows, other programs. It certifies a call to another program only if the call's account infos lie
   in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
   call reads. A program with
-  read-only data that calls other programs is not supported yet, nor is one of them with a call depth over 32. Calls:
+  read-only data that calls other programs is not supported yet. Calls:
   see [#267](https://github.com/aeyakovenko/lean-svm/issues/267).
+- `--kernel-proof` refuses a program that nests more than 32 calls. The buffers of `stackAlloc` start above the
+  frames of 32 calls: one call of the program may take 126,968 bytes of them, and `certify` refuses a program that may
+  take more.
 - A program with `.rodata` gets the theorem `ChainRefines`
   ([`Svm/Chain.lean`](LeanSVM/Svm/Chain.lean)) in place of `CertifiedElf`.
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.

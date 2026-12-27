@@ -503,17 +503,18 @@ private def checkSpillFuncWith (acc : SpillCheckOps) (cert : SpillProgCert) (u :
   boxWritesValid f fc &&
   (match lookupKey fc.blocks 0 with | some e => fc.summary.calleeEntry.le e | none => false) &&
   f.blocks.toList.all (checkSpillBlockWith acc cert u spLo spHi cleanSet fc f)
+private theorem framesEnd_eq_frameTop : (framesEnd : Nat) = AllocBound.frameTop 32 := by decide
 private def checkSpillProgWith (acc : SpillCheckOps) (maxDepth : Nat) (initStackSp : Int)
     (cert : SpillProgCert) (p : Program) : Bool :=
   let (eLo, eHi) := nodeSpBounds initStackSp (depthsOfNode p maxDepth 0)
   -- A program with `alloc` has a floor, and only such a program: it is the one with a stack cell (`cellOf`).
   (cert.allocLo.isSome == p.allocates) &&
-  -- The floor is the top of the deepest frame: the room `verifyAllocCert` bounds the count by.
+  -- The floor is above the frames of 32 calls: the room `verifyAllocCert` bounds the count by.
   -- The frames of the deepest call end below the floor, wherever the entry frame is.
-  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop maxDepth : Int) ∧
+  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.floorTop maxDepth : Int) ∧
     cert.frameLo ≤ 0x200001000 + lo ∧ initStackSp + 4096 * maxDepth ≤ (AllocBound.frameTop maxDepth : Int)) &&
     AllocBound.verifyAllocCert p maxDepth cert.need) &&
-  decide (cert.frameLo ≤ 0x300000000) &&
+  decide (cert.frameLo ≤ 0x300000000 ∧ initStackSp + 4096 * maxDepth ≤ framesEnd) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
   cert.entry.summary.calleeEntry.stackSlots.all (fun sl => !sl.2.isCallerBox) &&
@@ -589,10 +590,10 @@ def spillNodeCheck (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert
 /-- The conditions on the program that are not about one function. -/
 def spillProgHeadBase (fcert : FrameLayoutCert) (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
   (cert.allocLo.isSome == p.allocates) &&
-  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop fcert.maxDepth : Int) ∧
+  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.floorTop fcert.maxDepth : Int) ∧
     cert.frameLo ≤ 0x200001000 + lo ∧
     initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int))) &&
-  decide (cert.frameLo ≤ 0x300000000) &&
+  decide (cert.frameLo ≤ 0x300000000 ∧ initStackSp + 4096 * fcert.maxDepth ≤ framesEnd) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
   cert.entry.summary.calleeEntry.stackSlots.all (fun sl => !sl.2.isCallerBox) &&
@@ -610,7 +611,7 @@ theorem checkSpillProgFrame_of_nodes {fcert ec hs initStackSp cert p}
       depthsOfNode p fcert.maxDepth (i + 1) = [] ∨ spillNodeCheck fcert ec hs initStackSp cert p (i + 1) = true) :
     checkSpillProgFrame fcert ec hs initStackSp cert p = true := by
   unfold checkSpillProgFrame checkSpillProgWith
-  have hAlloc : (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop fcert.maxDepth : Int) ∧
+  have hAlloc : (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.floorTop fcert.maxDepth : Int) ∧
       cert.frameLo ≤ 0x200001000 + lo ∧
       initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int)) &&
       AllocBound.verifyAllocCert p fcert.maxDepth cert.need) = true := by
@@ -1141,13 +1142,25 @@ private theorem checkSpillProgWith_allocFacts {acc maxDepth initStackSp cert p}
   rw [eq, Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at floor
   exact ⟨floor.2, floor.1.1, floor.1.2.1⟩
 /-- With a floor, the frames of every depth end below it. -/
-private theorem checkSpillProgWith_frames {acc maxDepth initStackSp cert p lo}
+private theorem frameTop_le_floorTop (maxDepth : Nat) : AllocBound.frameTop maxDepth ≤ AllocBound.floorTop maxDepth :=
+  Nat.add_le_add_left (Nat.mul_le_mul_left _ (Nat.add_le_add_right (Nat.le_max_left _ _) _)) _
+private theorem checkSpillProgWith_framesTop {acc maxDepth initStackSp cert p lo}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) (eq : cert.allocLo = some lo) :
-    initStackSp + 4096 * maxDepth ≤ 0x200001000 + lo := by
+    initStackSp + 4096 * maxDepth ≤ (AllocBound.frameTop maxDepth : Int) := by
   simp only [checkSpillProgWith, Bool.and_eq_true] at h
   have floor := h.1.1.1.1.1.1.1.2
   rw [eq, Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at floor
-  exact floor.1.1 ▸ floor.1.2.2
+  exact floor.1.2.2
+private theorem checkSpillProgWith_frames {acc maxDepth initStackSp cert p lo}
+    (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) (eq : cert.allocLo = some lo) :
+    initStackSp + 4096 * maxDepth ≤ 0x200001000 + lo := by
+  have frames := checkSpillProgWith_framesTop h eq
+  simp only [checkSpillProgWith, Bool.and_eq_true] at h
+  have floor := h.1.1.1.1.1.1.1.2
+  rw [eq, Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at floor
+  have := frameTop_le_floorTop maxDepth
+  have := floor.1.1
+  omega
 /-- Where the floor is: above every frame and the certificate's `frameLo`, below the cell. -/
 private theorem checkSpillProgWith_floorAt {acc maxDepth initStackSp cert p lo}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) (eq : cert.allocLo = some lo) :
@@ -1155,7 +1168,7 @@ private theorem checkSpillProgWith_floorAt {acc maxDepth initStackSp cert p lo}
       initStackSp + 4096 * maxDepth ≤ 0x200001000 + lo := by
   have facts := checkSpillProgWith_allocFacts h lo eq
   have top := (AllocBound.verify_parts (facts.1)).1
-  have unfolded : AllocBound.frameTop maxDepth = 0x200000000 + 4096 * (maxDepth + 1) := rfl
+  have unfolded : AllocBound.floorTop maxDepth = 0x200000000 + 4096 * (max maxDepth 32 + 1) := rfl
   exact ⟨by omega, facts.2.2, by omega, checkSpillProgWith_frames h eq⟩
 private theorem checkSpillProgWith_floorRange {acc maxDepth initStackSp cert p}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) :
@@ -1235,6 +1248,13 @@ private theorem regionAccess_apart {allocLo : Option Int} {sp spLo spHi frameLo 
       · exact region b o sz _ _ _ _ ‹_› h
       · cases h
     | _ => cases h
+/-- The frames of every call end below `floorTop`: a pointer into an `alloc` buffer is in no frame. -/
+private theorem checkSpillProgWith_depth {acc maxDepth initStackSp cert p}
+    (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) :
+    initStackSp + 4096 * maxDepth ≤ framesEnd := by
+  simp only [checkSpillProgWith, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1.1.1.1.2.2
+
 private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) :
     cert.frameLo ≤ 0x300000000 ∧ cert.entry.summary.calleeInit = [] ∧
@@ -1251,7 +1271,7 @@ private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
           (nodeSpBounds initStackSp (depthsOfNode p maxDepth (i + 1))).2 hfc hf = true := by
   simp only [checkSpillProgWith, Bool.and_eq_true, decide_eq_true_eq,
     List.all_eq_true, List.mem_range, Bool.not_eq_true'] at h
-  refine ⟨h.1.1.1.1.1.1.2, List.isEmpty_iff.mp h.1.1.1.1.1.2, h.1.1.1.1.2, ⟨h.1.1.1.2, h.1.1.2⟩, h.1.2,
+  refine ⟨h.1.1.1.1.1.1.2.1, List.isEmpty_iff.mp h.1.1.1.1.1.2, h.1.1.1.1.2, ⟨h.1.1.1.2, h.1.1.2⟩, h.1.2,
     fun i hf hGet hNe => ?_⟩
   have hLt := array_lt_of_getElem? hGet
   have hI := h.2 i hLt
@@ -4498,6 +4518,19 @@ private def EnvCallerBoxSafe (saved : List (UInt64 × Nat × Nat)) (D : Ptr → 
   (∀ r : VReg, ValCallerBoxSafe saved D (env.get r) (ir.vregs r)) ∧
   (∀ sl ∈ env.stackSlots, sl.2.isCallerBox = false) ∧
   (∀ bs ∈ env.boxSlots, bs.2.2.isCallerBox = false)
+/-- The frame spills are below the stack pointer of the deepest frame. -/
+theorem frameSpillPrivate_bounds {p fcert ec hs initStackSp a}
+    (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ initStackSp.toNat)
+    (hSpHi : initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hIn : frameSpillPrivate p fcert ec hs initStackSp a) :
+    STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < initStackSp.toNat + 4096 * fcert.maxDepth := by
+  obtain ⟨d, hc, u, ⟨hd, _, hMem⟩, hSpill⟩ := hIn
+  have hTot := nodeCerts_tot hCert hMem
+  have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+  have hSpNat := sp_4096_toNat (sp := initStackSp) (d := d) (by omega)
+  have inside := inFrameSpill_bounds (by omega) (by omega) hSpill
+  exact ⟨inside.1, by omega⟩
 private def BoxOpsValid (acc : SpillCheckOps) (fcert : FrameLayoutCert) (ec : FuncCert)
     (hs : List FuncCert) (p : Program) (x : Input) : Prop :=
   (∀ a, x.privateRegion a → backendPrivate a) ∧
@@ -5220,6 +5253,7 @@ private theorem envCallerBoxSafe_resume {fcert ec hs p} {x : Input} {fc : FuncCe
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hPrivBP : ∀ a, x.privateRegion a → backendPrivate a)
+    (hPrivRegion : ∀ a : Ptr, x.privateRegion a → (a.toNat : Int) < frameLo ∨ a.toNat < framesEnd)
     (hd : d ≤ fcert.maxDepth) (hSp0 : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hMod : SpillEnvModels (ir.stackPtr.toNat : Int) frameLo env ir walk? accClean)
     (hSafe : EnvCallerBoxSafe saved D env ir) :
@@ -5260,12 +5294,13 @@ private theorem envCallerBoxSafe_resume {fcert ec hs p} {x : Input} {fc : FuncCe
       · exact hS.2 hc k hk hD
       · have hAdd : (ir.vregs r + UInt64.ofNat k).toNat = (ir.vregs r).toNat + k := by
           rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-        rcases hM.2.2 with hBelow | hAbove
+        rcases hM.2.2.1 with hBelow | hAbove | hRegion
         · exact hLat _ (by omega) hL
         · have hBP := hPrivBP _ hL.1
           have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
           have := hBP.2
           omega
+        · rcases hPrivRegion _ hL.1 with h | h <;> omega
     | _ => exact trivial
   refine ⟨fun r => ?_, ?_⟩
   · cases dst with
@@ -5713,6 +5748,7 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hBoxV : BoxOpsValid acc fcert ec hs p x)
+    (hDeep : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ framesEnd)
     (hd1 : d + 1 ≤ fcert.maxDepth) (hu : u ∈ reachNodesAtDepth p d)
     (hCU : fc ∈ nodeCerts ec hs p u) (hSav : SavedAncestors p ec hs x d u saved)
     (hMemHc : hc ∈ hs)
@@ -5869,7 +5905,58 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
       · exact hFitHdrSafe hMA hH
     | some ivs =>
       simp only [valLe, bCtx?, SpillCheckOps.boxCtx, hBS, Option.map_some, spillValLeCall, Bool.or_eq_true] at hVL
-      rcases hVL with ((hS | hF) | hH) | hB
+      rcases hVL with (((hS | hF) | hH) | hB) | hR
+      rotate_right
+      · unfold regionPtrFitsBox at hR
+        split at hR
+        rotate_left
+        · exact Bool.noConfusion hR
+        rename_i bl bh l h clean n z
+        have ⟨hN, hFloor, hbl, hlh, hFit, hTop⟩ := of_decide_eq_true hR
+        simp only [regionTop] at hTop
+        have hAM : (SpillVal.regionPtr bl bh l h).Models ((ir.stackPtr + 4096).toNat : Int) frameLo wv := by
+          cases walk?
+          all_goals exact hMA
+        simp only [SpillVal.Models, spillAddr] at hAM
+        obtain ⟨-, -, -, hw1, hw2⟩ := hAM
+        have above : ∀ k < n, framesEnd ≤ (wv + UInt64.ofNat k).toNat := by
+          intro k hk
+          have hAdd : (wv + UInt64.ofNat k).toNat = wv.toNat + k := by
+            rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega),
+              Nat.mod_eq_of_lt (by omega)]
+          omega
+        have below : ∀ a : Ptr, a.toNat < framesEnd → ∀ k < n, wv + UInt64.ofNat k ≠ a := by
+          intro a ha k hk e
+          have := above k hk
+          rw [e] at this
+          omega
+        have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
+        have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
+        refine ⟨fun k hk fr hFr hIn => ?_, fun _ k hk hD => ?_⟩
+        · have low : ∀ a, inFrameSpill fr.1 fr.2.1 fr.2.2 a → a.toNat < framesEnd := by
+            intro a hIn
+            dsimp only [calSaved] at hFr
+            cases hFr with
+            | head =>
+              dsimp only at hIn ⊢
+              have := inFrameSpill_bounds_gen (by omega) (by omega) hFcTot hIn
+              omega
+            | tail _ hT =>
+              obtain ⟨dist, _, ancFc, _, hLe, _, hAFc, hEq⟩ := hSav fr hT
+              subst hEq
+              dsimp only at hIn ⊢
+              have hATot : fcTotal ancFc ≤ 4096 := Nat.le_trans (nodeCerts_tot hCert hAFc) hMaxF
+              have hFrN := sp_4096_toNat (sp := x.initStackSp) (d := d - dist) (by omega)
+              have := inFrameSpill_bounds_gen (by omega) (by omega) hATot hIn
+              omega
+          exact below _ (low _ hIn) k hk rfl
+        · have low : (wv + UInt64.ofNat k).toNat < framesEnd := by
+            rcases hD with hD | hCal
+            · have inside := frameSpillPrivate_bounds hMaxF hCert hSpLo hSpHi ((hBoxV.2.2 u ivs hBS).2 _ (hDPriv _ hD))
+              omega
+            · have := inFrameSpill_bounds_gen (by omega) (by omega) hHcTot hCal
+              omega
+          exact below _ low k hk rfl
       · exact valCallerBoxSafe_le hSavBP hDBP' hMA hSA hS
       · exact valCallerBoxSafe_of_not_box (hFitNotBox hF)
       · exact hFitHdrSafe hMA hH
@@ -5997,6 +6084,10 @@ private def LocModelsWith (acc : SpillCheckOps) (cert : SpillProgCert) (maxDepth
       ∃ b ∈ f.blocks.toList, ∃ pre start, b.stmts.toList = pre ++ ss ∧ lookupKey fcert.blocks b.id = some start ∧
         runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
           (start, blockWritten fcert b.id, !cert.useAccWalk || b.id ∈ cleanSet) pre = some (env, w, accClean)
+private theorem frame_depth {acc maxDepth cert p} {sp : UInt64}
+    (h : checkSpillProgWith acc maxDepth sp.toNat cert p = true) : sp.toNat + 4096 * maxDepth ≤ framesEnd := by
+  have := checkSpillProgWith_depth h
+  omega
 private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
     (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -6005,6 +6096,7 @@ private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
     (hProg : checkSpillProgWith acc fcert.maxDepth x.initStackSp.toNat cert p = true)
     (hCalAnc : CalAncDisjoint acc fcert ec hs p x)
     (hBoxV : BoxOpsValid acc fcert ec hs p x)
+    (hPrivRegion : ∀ a : Ptr, x.privateRegion a → (a.toNat : Int) < cert.frameLo ∨ a.toNat < framesEnd)
     {u d : Nat} {f : Func} {fc : FuncCert} {saved : List (UInt64 × Nat × Nat)} {b : Block}
     (hd : d ≤ fcert.maxDepth) (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hCU : fc ∈ nodeCerts ec hs p u) (hSav : SavedAncestors p ec hs x d u saved)
@@ -6103,7 +6195,7 @@ private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
         simp only [hLk] at hStep
         split at hStep
         · cases hStep
-          exact envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hd hSp0 hPre hSafe
+          exact envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hPrivRegion hd hSp0 hPre hSafe
         · cases hStep
     cases rest with
     | nil =>
@@ -6140,7 +6232,7 @@ private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
         simp only [hLk] at hCallStep
         split at hCallStep
         · cases hCallStep
-          exact envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hd hSp0 hPre hSafe
+          exact envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hPrivRegion hd hSp0 hPre hSafe
         · cases hCallStep
     have hS1 := envCallerBoxSafe_setWord (w := w) (b := b) hS0
       (callSiteWordVal_not_box cert.useAccWalk hfcW.summary.calleeRetWord 4096)
@@ -6168,6 +6260,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     (hProg : checkSpillProgWith acc fcert.maxDepth x.initStackSp.toNat cert p = true)
     (hCalAnc : CalAncDisjoint acc fcert ec hs p x)
     (hBoxV : BoxOpsValid acc fcert ec hs p x)
+    (hPrivRegion : ∀ a : Ptr, x.privateRegion a → (a.toNat : Int) < cert.frameLo ∨ a.toNat < framesEnd)
     (hInit : SpillEnvModels (x.initStackSp.toNat : Int) cert.frameLo cert.entry.summary.calleeEntry
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
     (hZero : cert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
@@ -6325,7 +6418,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         simp [stepSpillStmtWith, stepSpillCallWith, ← hLblEq, hLook, hF] at hStep
     have hDPriv : ∀ a, _ → x.privateRegion a := ReachD.dirty_subset_private hBoxV.2.1 hrPre
     have hDSub : ∀ a, _ → backendPrivate a := fun a h => hBoxV.1 a (hDPriv a h)
-    have hCalSafe := envCallerBoxSafe_callee hLay hCert hSpLo hSpHi hBoxV hd1 hu hCU hSav hMemHc
+    have hCalSafe := envCallerBoxSafe_callee hLay hCert hSpLo hSpHi hBoxV (frame_depth hProg) hd1 hu hCU hSav hMemHc
       hSpPre hLo hHi hWalk hDSub hDPriv hMod hW hSafe hEC hSum hLe0 hParamsEq
     refine hCont _ fun _ _ hCM _ => ?_
     simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
@@ -6389,7 +6482,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         simp [stepSpillStmtWith, stepSpillCallWith, ← hLblEq, hLook, hF] at hStep
     have hDPriv : ∀ a, _ → x.privateRegion a := ReachD.dirty_subset_private hBoxV.2.1 hrPre
     have hDSub : ∀ a, _ → backendPrivate a := fun a h => hBoxV.1 a (hDPriv a h)
-    have hCalSafe := envCallerBoxSafe_callee hLay hCert hSpLo hSpHi hBoxV hd1 hu hCU hSav hMemHc
+    have hCalSafe := envCallerBoxSafe_callee hLay hCert hSpLo hSpHi hBoxV (frame_depth hProg) hd1 hu hCU hSav hMemHc
       hSpPre hLo hHi hWalk hDSub hDPriv hMod hW hSafe hEC hSum hLe0 hParamsEq
     refine hCont _ fun _ _ hCM _ => ?_
     simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
@@ -6453,7 +6546,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     have hS1 : EnvCallerBoxSafe savedCur
         (CertifiedAdmissibility.callNextDirty p hs x fcCur dCur savedCur DCur ir envH hf args fuelCur)
         postSt.1 (retState ir dst rv mem') :=
-      hPostEq ▸ envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hd hSpPre hMod hSafe
+      hPostEq ▸ envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hPrivRegion hd hSpPre hMod hSafe
     exact ⟨u, fcert', ((retState_fields ir dst rv mem').2.2.2).symm ▸ hFits', hd, hu, hFu, hCU, hSav, hHas,
       hSpRet ▸ hLo, hSpRet ▸ hHi, postSt.1, postSt.2.1,
       postSt.2.2, exitSt, hRetM, hW1, hS1, hRest, b', hb', pre ++ [_], start, by simpa using hAt, hStart,
@@ -6483,7 +6576,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     have hS0 : EnvCallerBoxSafe savedCur
         (CertifiedAdmissibility.callNextDirty p hs x fcCur dCur savedCur DCur ir envH hf args fuelCur)
         mid0.1 (retState ir (some tW) aR mem') :=
-      hPostEq ▸ envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hd hSpPre hMod hSafe
+      hPostEq ▸ envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hPrivRegion hd hSpPre hMod hSafe
     have hS1 := envCallerBoxSafe_setWord (w := wW) (b := bR) hS0
       (callSiteWordVal_not_box cert.useAccWalk hfcW.summary.calleeRetWord 4096)
     exact ⟨u, fcert', hFits', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, _, mid0.2.1,
@@ -6497,7 +6590,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     have hSpPre := reach_stackPtr hrPre.toReach
     have ⟨hExitM, hExitW, hExitCW, hExitCND, hExitSafe,
       hExitCWd⟩ := stmtStepsD_spill_step_with walk? hWalk hLay hCert hSpLo
-      hSpHi hProg hCalAnc hBoxV hd hu hFu hCU hSav (List.mem_of_find?_eq_some hb) (fun _ h => h)
+      hSpHi hProg hCalAnc hBoxV hPrivRegion hd hu hFu hCU hSav (List.mem_of_find?_eq_some hb) (fun _ h => h)
       (fun hSp => by rw [hSp, mul_4096_u64, UInt64.toNat_add, UInt64.toNat_ofNat',
                        Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
                      have hB := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat) (depthsOfNode_mem hd hu)
@@ -6631,7 +6724,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
         dsimp only at hAcc
         simp only [List.isEmpty_iff] at hAcc
         rw [hAcc] at hIv
-        cases hIv) hBoxV hInit hZero hr
+        cases hIv) hBoxV (fun a ha => .inl (hPriv a ha).2) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have hDPriv : ∀ a, D a → x.privateRegion a := ReachD.dirty_subset_private hFSub hr
   have hActPriv := reach_activeAndSaved_private hFSub hr.toReach
@@ -6816,19 +6909,6 @@ theorem frameSpillPrivate_subset_backendPrivate {p fcert ec hs initStackSp a}
   have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hSpNat := sp_4096_toNat (sp := initStackSp) (d := d) (by omega)
   exact inFrameSpill_subset_backendPrivate (by omega) (by omega) (by omega) hSpill
-/-- The frame spills are below the stack pointer of the deepest frame. -/
-theorem frameSpillPrivate_bounds {p fcert ec hs initStackSp a}
-    (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
-    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ initStackSp.toNat)
-    (hSpHi : initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hIn : frameSpillPrivate p fcert ec hs initStackSp a) :
-    STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < initStackSp.toNat + 4096 * fcert.maxDepth := by
-  obtain ⟨d, hc, u, ⟨hd, _, hMem⟩, hSpill⟩ := hIn
-  have hTot := nodeCerts_tot hCert hMem
-  have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have hSpNat := sp_4096_toNat (sp := initStackSp) (d := d) (by omega)
-  have inside := inFrameSpill_bounds (by omega) (by omega) hSpill
-  exact ⟨inside.1, by omega⟩
 /-- Account-memory addresses (`≥ ACC_MEM_LO`) are always outside `frameSpillPrivate`. -/
 theorem frameSpillPrivate_account_visible {p fcert ec hs initStackSp a}
     (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
@@ -6924,7 +7004,7 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
     ∀ j < n, (isWrite = true → STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat) ∧
       (¬ (STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat ∧ (w + UInt64.ofNat j).toNat < STACK_MEM_HI.toNat) ∨
         (∃ clean bytes ba, p = .callerBox clean bytes ba ∧ n ≤ bytes ∧ (isWrite = true ∨ clean = true) ∧
-          ((w + UInt64.ofNat j).toNat : Int) < sp - 4096) ∨
+          (((w + UInt64.ofNat j).toNat : Int) < sp - 4096 ∨ framesEnd ≤ ((w + UInt64.ofNat j).toNat : Int))) ∨
         ∃ bl bh l h : Int, spillAddr p = .stackPtr bl bh l h ∧
           sp + l ≤ ((w + UInt64.ofNat j).toNat : Int) ∧
           ((w + UInt64.ofNat j).toNat : Int) < sp + (h + (n : Int)) ∧
@@ -6995,9 +7075,10 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
       have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
       have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
       refine ⟨by omega, ?_⟩
-      rcases hM.2.2.1 with hBelow | hAbove
-      · exact Or.inr (Or.inl ⟨clean, bytes, ba, rfl, hOk.1.2, hOk.2, by omega⟩)
+      rcases hM.2.2.1 with hBelow | hAbove | hRegion
+      · exact Or.inr (Or.inl ⟨clean, bytes, ba, rfl, hOk.1.2, hOk.2, Or.inl (by omega)⟩)
       · exact Or.inl (by omega)
+      · exact Or.inr (Or.inl ⟨clean, bytes, ba, rfl, hOk.1.2, hOk.2, Or.inr (by omega)⟩)
     · have hNotW : ∀ kind off, spillAddr p ≠ .accWalkOff kind off := fun kind off hEq => hWO ⟨kind, off, hEq⟩
       have hNotB : ∀ clean bytes ba, spillAddr p ≠ .callerBox clean bytes ba :=
         fun clean bytes ba hEq => hCB ⟨clean, bytes, ba, hEq⟩
@@ -7050,6 +7131,7 @@ private theorem spillAccessOkFrameRel_disjoint_anc {fcert ec hs p} {x : Input}
     (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hDeep : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ framesEnd)
     (hd : d ≤ fcert.maxDepth) (hSp : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hCU : fc ∈ nodeCerts ec hs p u) (hSav : SavedAncestors p ec hs x d u saved)
     (hn : 0 < n) (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
@@ -7081,7 +7163,8 @@ private theorem spillAccessOkFrameRel_disjoint_anc {fcert ec hs p} {x : Input}
     omega
   · rcases hAct with hCur | ⟨fr, hFrMem, hFrSpill⟩
     · have hTot : fcTotal fc ≤ 4096 := Nat.le_trans (nodeCerts_tot hCert hCU) hMaxF
-      obtain ⟨_, hFLo, _⟩ := inFrameSpill_bounds_gen (by omega) (by omega) hTot hCur
+      have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
+      obtain ⟨_, hFLo, hFHi⟩ := inFrameSpill_bounds_gen (by omega) (by omega) hTot hCur
       omega
     · exact hBox.1 k (Nat.lt_of_lt_of_le hk hNLe) fr hFrMem hFrSpill
   · obtain ⟨iv, hIvMem, hIvLo, hIvHi⟩ :=
@@ -7672,6 +7755,16 @@ private theorem boxOpsValid_frame {fcert ec hs p x} (scert : SpillProgCert)
       (hPrivEq ▸ ha),
    fun _ _ _ _ _ _ _ hr a ha => hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr a ha,
    fun _ _ hEq => ⟨(Option.some.inj hEq).symm, fun _ ha => hPrivEq ▸ ha⟩⟩
+private theorem privRegion_frame {fcert ec hs p} {x : Input} {scert : SpillProgCert} {a0 : Int}
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp) :
+    ∀ a : Ptr, x.privateRegion a → (a.toNat : Int) < a0 ∨ a.toNat < framesEnd := fun _ ha => by
+  have inside := frameSpillPrivate_bounds (checkFrameLayout_max hLay).2 hCert hSpLo hSpHi (hPrivEq ▸ ha)
+  have := frame_depth hProg
+  exact .inr (by omega)
 private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir env}
     (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -7697,7 +7790,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | plain hrPre he ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
     obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have ⟨_, hAcc, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h ▸ he)
       (fun _ _ _ h => by cases h ▸ he) (fun _ _ _ _ h => by cases h ▸ he) hStep
@@ -7707,7 +7800,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     obtain ⟨hB, hBy, hM⟩ := ih
     have hF := retState_fields ir dst rv mem'
     obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     exact ⟨hF.2.1.trans hB, hF.2.2.1.trans hBy,
       hF.2.2.2.symm ▸ syscall_mirror hProg hRoBound hSysRo hLo hHi hMod hStep
@@ -7723,7 +7816,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | @resume _ _ _ _ _ dst _ args _ ir _ hf _ _ _ _ hrPre hFind hArgsSz hCall ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
     obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
     obtain ⟨_, _, hB1, hBy1, hM1, _⟩ := call_resume_rodata_sound hWalk hLay hSpHi hProg
@@ -7736,7 +7829,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | @resumeTagWord _ _ _ _ _ tW wW _ args _ ir _ hf _ _ _ _ _ hrPre hFind hArgsSz hCall ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
     obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hrPre
     obtain ⟨_, hStepT, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, _, hStep, _, _⟩ := stepSpillStmtWith_callTagWord_inv hStepT
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
@@ -7750,7 +7843,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | @jump _ _ _ _ _ _ _ _ b _ ir1 _ _ args tb hrPre hb hSteps ht hTgt _ ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
     obtain ⟨u, fcert', hRoom, hd, hu, hFu, _, _, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, _, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hrPre
     have hFuncChk := checkSpillProgWith_at hProg hd hu hFu hHas
     obtain ⟨_, exitSt, hRun, _, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
     obtain ⟨fuel, hEv⟩ := hSteps.toEval
@@ -7800,7 +7893,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
   refine ⟨?_, ?_⟩
   · intro f fc d saved D s ss ir env hr
     obtain ⟨u, _, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, hW, hSafe, hRun, _⟩ :=
-      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hr
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have hSz : ∀ sz : MemSize, rodataStride sz = memSizeNat sz := fun | .b1 | .b2 | .b4 | .b8 => rfl
     have hStr : ∀ sz : MemSize, 0 < rodataStride sz := fun sz => by
@@ -7917,7 +8010,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
         fun k hk => hD k (hSz sz ▸ hk)
     | store sz b o _ | storeImm sz b o _ =>
       exact with_envModels_reg_val hMod b fun _ hReg =>
-        let hD := spillAccessOkFrameRel_disjoint_anc hMaxF hCert hSpLo hSpHi hd hSp hCU hSav
+        let hD := spillAccessOkFrameRel_disjoint_anc hMaxF hCert hSpLo hSpHi (frame_depth hProg) hd hSp hCU hSav
           (hStr sz) hLo hHi (shiftAddrRange_sound_opt hLo hHi hReg)
           (valCallerBoxSafe_shift hReg (hSafe.1 b))
           (or_right (stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
@@ -7931,7 +8024,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
       (fun _ _ _ _ h => by cases h) hStep).2.1 hR)
       exact fun k hk => hD k (hSz sz ▸ hk)
     | storeStack sz o _ | storeStackImm sz o _ =>
-      have hD := spillAccessOkFrameRel_disjoint_anc hMaxF hCert hSpLo hSpHi hd hSp hCU hSav
+      have hD := spillAccessOkFrameRel_disjoint_anc hMaxF hCert hSpLo hSpHi (frame_depth hProg) hd hSp hCU hSav
         (hStr sz) hLo hHi (frameSlotRange_sound_opt (walk? := walk?) (k := 0) hLo hHi hMod.1)
         (hFSNotBox _ _ o)
         (or_right (stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
@@ -7978,7 +8071,8 @@ theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
   obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have some : scert.allocLo.isSome = true := (checkSpillProgWith_floor hProg).trans alloc
   obtain ⟨infos, header, buffered⟩ := invoke_header_of_keeps (ir := ir) (frameLo := scert.frameLo) hHi (regs_of_env hMod)
@@ -8119,7 +8213,8 @@ theorem reach_invoke_header_ne_zero {fcert scert p ec hs} {x : Input}
   obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have some : scert.allocLo.isSome = true := (checkSpillProgWith_floor hProg).trans alloc
   have ok := stepSpillStmtWith_syscall_invoke hStep some
@@ -8181,7 +8276,8 @@ theorem reach_syscall_keeps_cell {fcert scert p ec hs} {x : Input}
   obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have some : scert.allocLo.isSome = true := (checkSpillProgWith_floor hProg).trans ha.1
   refine solanaSyscallSem_keeps_cell (ir := { ir with mem := mem }) (frameLo := scert.frameLo) hHi (fun r => ?_)
@@ -8386,7 +8482,8 @@ theorem reach_site_facts {fcert scert p ec hs} {x : Input} {want : String → Bo
       hPre⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
   have hNode : spillNode scert p u = some (sfc, f) := by
     rcases hHas with ⟨rfl, rfl⟩ | ⟨i, rfl, hGet, hLook⟩
     · have : f = p.entry := (Option.some.inj hFu).symm
@@ -8455,18 +8552,20 @@ theorem reach_alloc_inside {fcert scert p ec hs} {x : Input}
   have facts := checkSpillProgWith_allocFacts hProg lo eq
   have top := (AllocBound.verify_parts (facts.1)).1
   have cell : stackCell.toNat = 8590196728 := by decide
-  have floor : (AllocBound.frameTop fcert.maxDepth : Int) = 0x200001000 + lo := by
-    have unfolded : AllocBound.frameTop fcert.maxDepth = 0x200000000 + 4096 * (fcert.maxDepth + 1) := rfl
+  have floor : (AllocBound.floorTop fcert.maxDepth : Int) = 0x200001000 + lo := by
+    have unfolded : AllocBound.floorTop fcert.maxDepth = 0x200000000 + 4096 * (max fcert.maxDepth 32 + 1) := rfl
     have := facts.2.1
     omega
+  have mono := frameTop_le_floorTop fcert.maxDepth
   refine ⟨by omega, fun a hIn => ?_, fun f fc d saved D dst size ss ir env hr => ?_⟩
   · have := (frameSpillPrivate_bounds hMaxF hCert hSpLo hSpHi hIn).2
-    have := at_.2.2.2
+    have := checkSpillProgWith_framesTop hProg eq
     omega
   · obtain ⟨u, _, fits, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
         (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-        (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+        (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
     obtain ⟨ok, fit⟩ := fits hAlloc
     have nonneg : 0 ≤ size.toInt := by
       rw [List.all_cons, Bool.and_eq_true] at ok
@@ -8483,7 +8582,7 @@ theorem reach_alloc_inside {fcert scert p ec hs} {x : Input}
     have value : evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size =
         loadBytes ir.mem stackCell .b8 + signExt32 size := rfl
     have bound : (loadBytes ir.mem stackCell .b8).toNat + (signExt32 size).toNat ≤
-        stackCell.toNat - AllocBound.frameTop fcert.maxDepth := by omega
+        stackCell.toNat - AllocBound.floorTop fcert.maxDepth := by omega
     have sum : (loadBytes ir.mem stackCell .b8 + signExt32 size).toNat =
         (loadBytes ir.mem stackCell .b8).toNat + (signExt32 size).toNat := by
       rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
@@ -8518,7 +8617,8 @@ theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
   obtain ⟨u, _, _, hd, _, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
-      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq)
+      (privRegion_frame hLay hCert hSpLo hSpHi hProg hPrivEq) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have hSp := reach_stackPtr hr.toReach
   have hKeeps := stepSpillStmtWith_syscall_keeps hStep hAlloc
@@ -8589,7 +8689,7 @@ theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
         rw [hv] at ok
         simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
         exact ok.2.1.1.2
-      have away := spillAccessOkFrameRel_disjoint_anc (D := D) hMaxF hCert hSpLo hSpHi hd hSp hCU hSav pos.1 hLo hHi hReg
+      have away := spillAccessOkFrameRel_disjoint_anc (D := D) hMaxF hCert hSpLo hSpHi (frame_depth hProg) hd hSp hCU hSav pos.1 hLo hHi hReg
         (by cases hp : preEnv.get r
             all_goals try trivial
             rw [hp] at hv

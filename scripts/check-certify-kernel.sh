@@ -140,6 +140,7 @@ done
 # Named accounts read after the walk over the remaining ones, with a stack buffer.
 passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.keptEntry certifiedElf_so
 refused "$ret" "$ret.catchEntry" "unsupported recovery from a hardware syscall error"
+refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certifier supports 32"
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
 passes "$ret" "$ret.rentEntry" certifiedElf_so
 refused "$ret" "$ret.rentRefusedEntry" "syscall pointer arguments are not ones the witness scans can prove"

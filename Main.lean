@@ -135,6 +135,10 @@ def main (args : List String) : IO UInt32 := do
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
         if flags.head? == some "--check-spill" then
+          unless layout.maxDepth ≤ callDepthCpi do
+            IO.eprintln s!"spill check failed: {declStr}: the program nests more than {callDepthCpi} calls, \
+              the certifier supports {callDepthCpi}"
+            return 1
           let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
           let cert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
           unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp cert res.optProg do

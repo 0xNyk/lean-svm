@@ -69,12 +69,16 @@ def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : B
 /-- The frames of calls of depth up to `maxDepth` end here. -/
 def frameTop (maxDepth : Nat) : Nat := 0x200000000 + 4096 * (maxDepth + 1)
 
-/-- The bytes between the deepest frame and the cell. -/
-def room (maxDepth : Nat) : Nat := 0x20003FFF8 - frameTop maxDepth
+/-- Where `alloc` buffers start: above the frames of 32 calls in every program, so that a pointer into a buffer
+holds no private byte at any depth. -/
+def floorTop (maxDepth : Nat) : Nat := frameTop (max maxDepth 32)
+
+/-- The bytes between the floor and the cell. -/
+def room (maxDepth : Nat) : Nat := 0x20003FFF8 - floorTop maxDepth
 
 /-- The inequalities, and nothing else: the theorem below depends only on them. -/
 def verifyAllocCert (p : Program) (maxDepth : Nat) (cert : AllocCert) : Bool :=
-  decide (frameTop maxDepth ≤ 0x20003FFF8) &&
+  decide (floorTop maxDepth ≤ 0x20003FFF8) &&
   checkFunc p cert cert.entry p.entry &&
   decide (cert.entry.getD 0 0 ≤ room maxDepth) &&
   p.helpers.toList.all fun h => checkFunc p cert (cert.helper h.labelPrefix) h
@@ -115,8 +119,10 @@ def explainAllocBound (p : Program) (maxDepth : Nat) : Option String :=
   match funcs.find? (fun f => f.2.1 != f.2.2) with
   | some f => some s!"`{f.1}` allocates on a loop (lean-svm#258)"
   | none =>
-    if frameTop maxDepth ≤ 0x20003FFF8 ∧ room maxDepth < cert.entry.getD 0 0 then
-      some s!"`{p.entry.name}` may take {cert.entry.getD 0 0} bytes of stack buffers or more; {room maxDepth} are free"
+    if floorTop maxDepth ≤ 0x20003FFF8 ∧ room maxDepth < cert.entry.getD 0 0 then
+      let need := (rounds p (2 ^ 32) (blockCount p + 1) ⟨#[], []⟩).entry.getD 0 0
+      some s!"`{p.entry.name}` may take {need} bytes of stack buffers, {room maxDepth} are free: buffers start \
+        above the frames of {max maxDepth 32} nested calls, so that a pointer into one reaches no frame"
     else some "an `alloc` of a negative size, a call of a missing function, or calls too deep for a buffer region"
 
 /-- The longest chain of calls from any function, after `checkCallGraph` has found no cycle. It is the depth of

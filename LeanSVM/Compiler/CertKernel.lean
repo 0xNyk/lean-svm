@@ -282,6 +282,9 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat) 
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
     Except String (KernelModules × Option String) := do
+  -- The frames of this many calls end where the buffers of `stackAlloc` start (`AllocBound.floorTop`).
+  unless (ReplayLayout.inferFrame res.rawProg).maxDepth ≤ callDepthCpi do
+    throw s!"the program nests more than {callDepthCpi} calls, the certifier supports {callDepthCpi}"
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
@@ -294,9 +297,6 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
       throw "a program with read-only data that calls other programs is not supported yet"
     unless res.optProg.allocates do
       throw "a program that calls others without a stack buffer of its own (`stackAlloc`) is not supported yet"
-    let depth := (ReplayLayout.inferFrame res.rawProg).maxDepth
-    unless depth ≤ callDepthCpi do
-      throw s!"call depth {depth} is over {callDepthCpi} in a program that calls others"
   -- `sol_log_64_` takes no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
   if !res.rawProg.allocates && res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
       | .syscall _ sym _ => sym != "sol_log_64_"
