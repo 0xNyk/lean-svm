@@ -1,3 +1,4 @@
+import LeanSVM.Svm.ElfCarries
 import LeanSVM.Svm.ElfStepBridge
 import LeanSVM.Svm.CertDumpHelperTest
 import LeanSVM.Compiler.CertKernel
@@ -5,10 +6,11 @@ import LeanSVM.Compiler.MeaningTcb
 import LeanSVM.Verify.ChainLiveness
 
 /-!
-# One promise for the bytes of an ELF, with every premise about the program proved (`lean-svm#173`)
+# Promises for the bytes of an ELF, with every premise about the program proved (`lean-svm#173`)
 
-The program is `helperCertFixtureEntry`. The promise is stated and proved about the Lean program, over `EntryStep`.
-That it holds of the ELF is `elfStep_sound`, with no further text about the program.
+The program is `helperCertFixtureEntry`. The promises are stated and proved about the Lean program: one over a step,
+one over a history, and one that says a call goes through. That they hold of the ELF is `elf_carries`, with no further
+text about the program.
 -/
 
 set_option autoImplicit false
@@ -121,13 +123,31 @@ theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
   certifiedElf_of_noRodata cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tcb (.inl (by decide +kernel))
 
-/-- **The promise for the bytes of the ELF.** -/
+theorem carries : ElfCarries cert.elfBytes helperCertFixtureEntry := elf_carries certified
+
+/-- **The promise about a step, for the bytes of the ELF.** -/
 theorem elf_addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :
     AddsTen (ElfStep cert.elfBytes d) :=
   fun c metas signers data calls c' step =>
-    addsTen d program c metas signers data calls c' (elfStep_sound _ d (program ▸ certified) _ _ _ step)
+    addsTen d program c metas signers data calls c' (carries.step d program _ _ _ step)
 
-/-! ## The promise is not empty: the ELF does succeed -/
+/-! ## A promise over histories -/
+
+/-- After any history that `chains` allows, a step still adds ten. -/
+def StillAddsTen (chains : Chain → Prop) (step : Chain → TxEntry → Chain → Prop) : Prop :=
+  AddsTen fun c e c' => chains c ∧ step c e c'
+
+theorem stillAddsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :
+    StillAddsTen (Reached helperCertFixtureEntry d) (EntryStep d) :=
+  fun c metas signers data calls c' step => addsTen d program c metas signers data calls c' step.2
+
+theorem elf_stillAddsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :
+    StillAddsTen (ElfReached cert.elfBytes d) (ElfStep cert.elfBytes d) :=
+  fun c metas signers data calls c' step =>
+    stillAddsTen d program c metas signers data calls c'
+      ⟨carries.reached d program c step.1, carries.step d program _ _ _ step.2⟩
+
+/-! ## A call that goes through, so the promises are not empty -/
 
 private def account : ChainAcct :=
   { key := Pubkey.zero, owner := Pubkey.zero, lamports := 1, data := ByteArray.mk (Array.replicate 16 0),
@@ -144,43 +164,48 @@ private def chain : Chain :=
 
 private def metas : List TxAccMeta := [{ key := Pubkey.zero, isWritable := true }]
 
-theorem elf_runs : ∃ z, ElfRan cert.elfBytes chain metas [] ByteArray.empty Pubkey.zero
-    defaultCpiHandler [] (fun _ _ => none) z := by
-  have solana : SolanaFacts Pubkey.zero defaultCpiHandler [] (fun _ _ => none) chain metas [] ByteArray.empty :=
-    ⟨defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, defaultCpiHandler_sees_only_the_call,
-      by
-        unfold AgaveTxBounds
-        decide +kernel⟩
-  have succeeds : (match helperCertFixtureEntry ACC_MEM_LO (instrStart chain metas [] ByteArray.empty Pubkey.zero
-      defaultCpiHandler [] (fun _ _ => none)) with | .ok _ _ => true | .err _ _ => false) = true := by
+/-- One instruction on one writable account of 16 bytes. -/
+def call : Attempt helperCertFixtureEntry 0 1 where
+  c := chain
+  pid := Pubkey.zero
+  sg := []
+  ix := ByteArray.mk #[0]
+  metas := metas
+  cpi := defaultCpiHandler
+  linked := []
+  returns := fun _ _ => none
+  enough := Nat.le_refl 1
+  fits := by
+    unfold AgaveTxBounds
     decide +kernel
-  cases run : helperCertFixtureEntry ACC_MEM_LO (instrStart chain metas [] ByteArray.empty Pubkey.zero
-      defaultCpiHandler [] (fun _ _ => none)) with
-  | err code post =>
-    rw [run] at succeeds
-    cases succeeds
-  | ok u post =>
-    obtain ⟨z, halts, rc, _, _, keep, holds⟩ := certified.elf solana run
-    have lengths : LengthsOk chain metas [] post := fun i m spec hm hs _ => by
-      obtain ⟨_, _, done⟩ := run_eq run
-      cases i with
-      | succ i => cases hm
-      | zero =>
-        cases hs
-        rw [done]
-        decide +kernel
-    exact ⟨z, solana, halts, rc, keep lengths, holds lengths (EndAccepted.of_step (by decide +kernel) run)⟩
+  opcode := by decide +kernel
+  policy := defaultCpiHandler_satisfies_cpiPolicyNested _
+  unlinked := unlinked_nil
+
+theorem call_ok : call.ok :=
+  Attempt.ok_of_check _ (by decide +kernel)
+
+/-- **The call goes through on the bytes of the ELF.** -/
+theorem elf_runs : ∃ z, ElfRan cert.elfBytes call.c call.metas call.sg call.ix call.pid call.cpi call.linked
+    call.returns z := by
+  refine carries.goesThrough call call_ok defaultCpiHandler_sees_only_the_call fun post result => ?_
+  obtain ⟨run, accepted⟩ := call.of_result result
+  obtain ⟨_, _, done⟩ := run_eq run
+  exact lengthsOk_of_noCalls call.fits (by rw [done]; rfl) accepted
 
 /-! ## All of it, about the bytes -/
 
 /-- For the ELF `cert.elfBytes`, whose SHA-256 is the one in the certificate: it is certified for the program, the
-promise holds of every step it makes, and it does make a successful one. -/
+promises hold of it, and the call goes through. -/
 theorem bytes_addsTen :
     CertificateSHA256Chunks.sha256Hex cert.elfBytes = cert.expectedSha256Hex ∧
       CertifiedElf cert.elfBytes helperCertFixtureEntry ∧
       (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry → AddsTen (ElfStep cert.elfBytes d)) ∧
-      ∃ z, ElfRan cert.elfBytes chain metas [] ByteArray.empty Pubkey.zero defaultCpiHandler [] (fun _ _ => none) z :=
-  ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, certified, elf_addsTen, elf_runs⟩
+      (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry →
+        StillAddsTen (ElfReached cert.elfBytes d) (ElfStep cert.elfBytes d)) ∧
+      ∃ z, ElfRan cert.elfBytes call.c call.metas call.sg call.ix call.pid call.cpi call.linked call.returns z :=
+  ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, certified, elf_addsTen, elf_stillAddsTen,
+    elf_runs⟩
 
 end LeanSVM.Svm.ElfStepExample
 

@@ -136,6 +136,12 @@ A program carries no text and no proof for it. `lake exe lean-svm certify <Modul
 kernel-checks `CertifiedElf` for the `.so` (programs without calls to other programs); `build --certify` only runs the
 checks. `LeanSVM.Svm.Chain.ChainRefines` states the older binary-to-source theorem.
 
+Promises carry over with no text per program: `LeanSVM.Svm.elf_carries` turns `CertifiedElf` into `ElfCarries`, which
+gives the Lean word from the same word over the bytes (`ElfReached`, `ElfStepped`, `ElfLater`, `ElfInRow`,
+`ElfStepWhere`, `ElfRan`, `DeployedBy` with `ElfCalleeRan`), and `goesThrough` for a call that succeeds in the model.
+`goesThrough` asks that account growth stays within 10240 bytes (`lengthsOk_of_noCalls` without calls). A sentence
+about the program's text (`ChecksInside`) or about a function inside it is not carried.
+
 ### 2.6 Keeping Certification Tractable (`--certify`)
 A join point is the code after an `if`, `match` or `←` with branches; what differs between the arms is passed to it.
 - **A record with a constant field cannot cross a join** (`replay jump rejected`, #218). A record whose fields are all
