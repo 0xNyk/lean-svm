@@ -23,7 +23,8 @@ lake build lean-svm \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
-  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest
+  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
+  LeanSVM.Verify.HandlerClosesTest
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -128,6 +129,9 @@ cpi=LeanSVM.Svm.CertCpiProg
 passes "$cpi" "$cpi.callEntry" certifiedElf_so
 # A call with an account that signs by a signer seed, every premise proved.
 passes "$cpi" "$cpi.signedEntry" certifiedElf_so
+# A DSL handler whose call is signed by the program: a token transfer out of its vault.
+closes=LeanSVM.Verify.HandlerClosesTest
+passes "$closes" "$closes.redeemEntry" certifiedElf_so
 # The same program passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
