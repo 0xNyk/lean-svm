@@ -175,7 +175,7 @@ private def factGroupSize : Nat := 32
 /-- The groups of a function's blocks, a theorem each by `group k offset blocks`, and the term that puts them
     together with `join` over the blocks left after the last one. -/
 private def renderBlockGroups (name blocks : String) (count : Nat) (join : String)
-    (group : Nat → String → String → String) : String × String :=
+    (group : Nat → String → String → String) : List String × String :=
   let n := (count + factGroupSize - 1) / factGroupSize
   let after (k : Nat) := "".intercalate (List.replicate k "(") ++ blocks ++
     "".intercalate (List.replicate k s!".drop {factGroupSize})")
@@ -183,7 +183,14 @@ private def renderBlockGroups (name blocks : String) (count : Nat) (join : Strin
     group k s!"{name}_{k}" s!"({after k}.take {factGroupSize})"
   let term := (List.range n).foldr (init := "(by kernel_rfl)") fun k rest =>
     s!"({join} {name}_{k}\n    {rest})"
-  ("".intercalate thms, term)
+  (thms, term)
+
+/-- A part of a fact check: `data` goes into the base module, each of `units` can be checked beside the others
+    from the data alone, and `glue` puts them together after them. -/
+private structure FactText where
+  data : String
+  units : List String
+  glue : String
 
 /-- One fact certificate (`reg` or `narrow`) and its two checks. The certificate is one part per function, so
     that a function is checked against its own entries; the call sites are stated per function and read
@@ -191,7 +198,7 @@ private def renderBlockGroups (name blocks : String) (count : Nat) (join : Strin
 private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : String) (p : Program)
     (entries : List ((String × BlockId) × α))
     (certType useReach checkFunc checkEntry sites : String) (useReachOf : Func → Bool)
-    (sitesOf : Func → Array Bool → Bool → Block → List σ) (siteType : String) : String :=
+    (sitesOf : Func → Array Bool → Bool → Block → List σ) (siteType : String) : FactText :=
   let fr := "_root_.LeanSVM.Compiler.LowerFactsReplay."
   let rr := "_root_.LeanSVM.Compiler.LowerRegFacts."
   let kind := if tag == "reg" then "Reg" else "Narrow"
@@ -217,12 +224,13 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     let blocks := s!"{F}.blocks.toList"
     let reach := Compiler.LowerRegFacts.reachableSet f
     let ur := useReachOf f
-    let reachDefs := if tag != "reg" then "" else
+    let reachData := if tag != "reg" then "" else
       s!"def reach_{j} : _root_.Array _root_.Bool :=\n  " ++ fmtCompact 2 (reprStr reach) ++ "\n\n" ++
       s!"theorem reachEq_{j} : {rr}reachableSet {F} = reach_{j} := _root_.Array.ext' (by decide +kernel)\n\n"
-    let facts :=
+    let useUnit :=
       s!"theorem {tag}UseReach_{j} : {useReach} {cert} {F} = {ur} :=\n" ++
-      s!"  {fr}useReachFor_of_reach reachEq_{j} (by decide +kernel)\n" ++
+      s!"  {fr}useReachFor_of_reach reachEq_{j} (by decide +kernel)\n\n"
+    let lookupThm :=
       s!"theorem {tag}Lookup_{j} (bid : _root_.LeanSVM.Compiler.BlockId) :\n" ++
       s!"    {lookup} {cert} {F} bid = {lookup} {cert}_fn_{j} {F} bid :=\n" ++
       s!"  _root_.congrArg (·.getD []) ({fr}lookupBlock_of_parts {cert}Parts {cert}Keyed " ++
@@ -230,7 +238,7 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     let args := s!"{cert}_fn_{j} {F} reach_{j} {ur}"
     let (checks, checkTerm) := renderBlockGroups s!"{tag}Checks_{j}" blocks f.blocks.size
       s!"{fr}all_of_group" fun _ name group =>
-        s!"theorem {name} : {group}.all\n    ({fr}{blockOk} {args}) = true := by decide +kernel\n"
+        s!"theorem {name} : {group}.all\n    ({fr}{blockOk} {args}) = true := by decide +kernel\n\n"
     let funcThm :=
       s!"theorem {tag}PartFunc_{j} : {checkFunc} {cert} {F} = true :=\n" ++
       s!"  {fr}{checkOfParts} reachEq_{j} {tag}UseReach_{j} {tag}Lookup_{j}\n    {checkTerm}\n\n"
@@ -241,13 +249,13 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
         s!"def {tag}Sites_{j}_{k} : _root_.List {siteType} :=\n  " ++
           fmtCompact 2 (reprStr (groups.getD k [])) ++ "\n" ++
         s!"theorem {name} : {group}.flatMap\n    ({fr}{if tag == "reg" then "blockSites" else "narrowBlockSites"} {args}) = {tag}Sites_{j}_{k} := " ++
-          "by kernel_rfl\n"
+          "by kernel_rfl\n\n"
     let list := (List.range groups.length).foldr (init := "[]") fun k rest => s!"({tag}Sites_{j}_{k} ++ {rest})"
     let sitePart :=
       s!"def {tag}SitesPart_{j} : {fr}{kind}SitesPart {cert} :=\n" ++
       s!"  ⟨{F}, {list},\n    {fr}{sites}SitesPart_of_parts reachEq_{j} {tag}UseReach_{j} " ++
       s!"{tag}Lookup_{j}\n    {siteTerm}⟩\n\n"
-    reachDefs ++ facts ++ checks ++ funcThm ++ siteThms ++ sitePart
+    (reachData, useUnit :: checks ++ siteThms, lookupThm ++ funcThm ++ sitePart)
   let sitesAll :=
     s!"def {tag}Sites : _root_.List {siteType} :=\n  (" ++
       wrapLines 2 116 ("[" ++ ", ".intercalate (indexed.map fun (_, j) => s!"{tag}SitesPart_{j}") ++ "]") ++
@@ -266,10 +274,12 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     s!"  ⟨{F}, {tag}PartFunc_{i + 1}, {tag}PartEntry_{i + 1}⟩\n\n"
   let names := wrapLines 4 116
     ("[" ++ ", ".intercalate ((List.range p.helpers.size).map fun i => s!"{tag}Part_{i + 1}") ++ "]")
-  parts ++ whole ++ "".intercalate perFunc ++ sitesAll ++ "".intercalate helpers ++
+  { data := parts ++ whole ++ "".intercalate (perFunc.map (·.1)),
+    units := perFunc.flatMap (·.2.1),
+    glue := "".intercalate (perFunc.map (·.2.2)) ++ sitesAll ++ "".intercalate helpers ++
   s!"def checked{kind}Facts : {fr}Checked{kind}Facts rawProg :=\n" ++
   s!"  {fr}Checked{kind}Facts.ofParts rawProg {cert} (by decide +kernel) {tag}PartFunc_0\n" ++
-  s!"    {names} (by kernel_rfl)\n\n"
+  s!"    {names} (by kernel_rfl)\n\n" }
 
 /-- The cell facts with a definition per function and a large function's block entries in groups: one literal
     of the whole program does not fit a declaration's time limit. -/
@@ -871,7 +881,7 @@ private def renderLowerChecks (ctx : LowerCtx) : String × List String × String
     s!"    ({c}LowerABIEndToEnd.buildABITables {ctxText}).{f} = abiTables.{f} := by kernel_rfl"
   (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
     s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
-    s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}\n\n",
+    s!"    regFactsCert narrowFactsCert {ctxText}\n\n",
   (List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
   s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
@@ -1304,16 +1314,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
      ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n    (_root_.Option.none :: [" ++
        ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
          s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
-  let factsDefs :=
+  let regText :=
     renderFactPart "reg" res.rawProg rf s!"{rc}RegFactsCert" s!"{rc}useReach" s!"{rc}checkFunc"
       s!"{rc}checkHelperEntry" "reg"
       (fun f => LowerRegFacts.useReach rf f)
-      (fun f reach ur => LowerFactsReplay.blockSites rf f reach ur) s!"{rc}CallSite" ++
+      (fun f reach ur => LowerFactsReplay.blockSites rf f reach ur) s!"{rc}CallSite"
+  let narrowText :=
     renderFactPart "narrow" res.rawProg nf s!"{nc}NarrowFactsCert" s!"{nc}useReachNarrow" s!"{nc}checkNarrowFunc"
       s!"{nc}checkHelperEntryNarrow" "narrow"
       (fun f => LowerNarrowMask.useReachNarrow nf f)
-      (fun f reach ur => LowerFactsReplay.narrowBlockSites nf f reach ur) s!"{nc}NarrowCallSite" ++
-    lowerPre
+      (fun f reach ur => LowerFactsReplay.narrowBlockSites nf f reach ur) s!"{nc}NarrowCallSite"
+  let factsDefs := regText.data ++ narrowText.data ++ lowerPre
   let cellData :=
     if allocates then
       s!"def normProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram norm}\n\n" ++
@@ -1407,7 +1418,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
     "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
   let replayDefs :=
-    lowerPost ++ textDefs ++
+    regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "".intercalate (lowerChecks.map fun (name, stmt) =>
       s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
@@ -1554,7 +1565,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
   return { header, base := dataDefs ++ asmLabels ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
            chunks := chunkThms ++ machThms ++ optThms,
-           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms,
+           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
+             regText.units ++ narrowText.units,
            rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
