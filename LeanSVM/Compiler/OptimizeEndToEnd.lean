@@ -2962,8 +2962,35 @@ def computeForwardFactCert (f f' : Func) :
                       if joined != curF then
                         inMap := inMap.insert tgt (some joined)
                         dirty := dirty.insert tgt
-  let factMap : List (BlockId × List SymFact) :=
-    reach.map fun bid => (bid, (inMap.getD bid none).getD [])
+  -- Only what a block or a later one can read is written down: the facts about registers live at its start, and
+  -- about those such a fact names, each once.
+  let subject : SymFact → VReg
+    | .isConst r _ | .isAlias r _ | .isAddOff r _ _ | .isStackOff r _ | .isCmp r _ _ _ | .inRange r _ => r
+  let named : SymFact → List VReg
+    | .isAlias _ s => [s]
+    | .isAddOff _ b _ => [b]
+    | .isCmp _ _ l r => [l, r]
+    | _ => []
+  let mut refs : Std.HashMap VReg (Std.HashSet VReg) := {}
+  for (_, facts) in inMap.toList do
+    for fact in facts.getD [] do
+      for n in named fact do
+        refs := refs.insert (subject fact) ((refs.getD (subject fact) {}).insert n)
+  let mut live : Std.HashMap BlockId (Array VReg) := {}
+  for g in [f, f'] do
+    for (bid, regs) in (computeLivenessCert g g.blocks).1 do
+      live := live.insert bid (live.getD bid #[] ++ regs.toArray)
+  let mut factMap : List (BlockId × List SymFact) := []
+  for bid in reach.reverse do
+    let mut needed : Std.HashSet VReg := {}
+    let mut todo : Array VReg := live.getD bid #[] ++ (blkMap.get? bid).elim #[] (·.params)
+    while !todo.isEmpty do
+      let r := todo.back!
+      todo := todo.pop
+      unless needed.contains r do
+        needed := needed.insert r
+        todo := todo ++ (refs.getD r {}).toArray
+    factMap := (bid, (((inMap.getD bid none).getD []).filter (needed.contains <| subject ·)).eraseDups) :: factMap
   return (factMap, reach)
 
 /-! ## 10. End-to-End Whole-Program Certified Optimizer Validator (`validateOptProgram`, `validateOptProgram_sound`) -/

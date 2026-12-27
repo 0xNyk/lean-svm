@@ -938,7 +938,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let allocates := res.rawProg.allocates
   let (norm, facts) := CellNormal.normalize res.rawProg
   let cellFrame := ReplayLayout.inferFrame norm
-  let cellSpill := SpillCertSynth.synthSpillProgCert norm sp cellFrame.maxDepth true
+  let cellSpill := SpillCertPrune.pruneSpillCert norm
+    (fun c => SpillReachability.checkSpillProgFrame cellFrame (CellCheck.noSpill norm.entry)
+      (norm.helpers.toList.map CellCheck.noSpill) sp c norm)
+    (SpillCertSynth.synthSpillProgCert norm sp cellFrame.maxDepth true)
   let cellParam : VReg := norm.entry.params[0]?.getD 0
   if allocates then
     unless CellNormal.checkNormal facts res.rawProg norm && norm.allocates do

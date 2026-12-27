@@ -19,7 +19,13 @@ whole environment, not from one register. So does a register that a relation or 
 private def pruneEnv (live : Std.HashSet VReg) (e : SpillEnv) : SpillEnv :=
   let named (r : VReg) : Bool :=
     e.affRels.any (·.touches r) || e.boxSlots.any (·.1 == r)
-  { e with entries := e.entries.filter fun p => live.contains p.1 || p.2.isWalk || named p.1 }
+  -- only the first entry of a register is read; one that says nothing is the same as none
+  let first := e.entries.foldl (init := ((∅ : Std.HashSet VReg), (#[] : Array (VReg × SpillVal))))
+    fun (seen, kept) p =>
+      if seen.contains p.1 then (seen, kept) else (seen.insert p.1, kept.push p)
+  { e with entries := first.2.toList.filter fun p =>
+      p.2 != .unknown && p.2 != .range 0 0xFFFFFFFFFFFFFFFF &&
+        (live.contains p.1 || p.2.isWalk || named p.1) }
 
 private def pruneFunc (f : Func) (fc : SpillFuncCert) : SpillFuncCert :=
   let liveIn := (computeLivenessCert f f.blocks).1
