@@ -83,17 +83,25 @@ scoped macro "dsl_each " t:tacticSeq : tactic =>
     repeat (refine List.forall_mem_cons.2 ⟨by $t, ?_⟩)
     exact fun _ none => nomatch none))
 
-/-- Every word of a literal list of writes fits in the declared size of its account. -/
+/-- Every word of a list of writes fits in the size of its account: the offsets are closed terms, however the list is
+built, so the whole list is computed. -/
+scoped macro "dsl_words" : tactic =>
+  `(tactic| (
+    intro f hf
+    refine of_decide_eq_true ((List.all_eq_true
+      (p := fun g : UInt64 × UInt64 => decide (g.1.toNat + 8 ≤ _))).mp ?_ f hf)
+    first
+    | rfl
+    | (split <;> rfl)))
+
+/-- Every word of the writes fits in the declared size of its account. -/
 scoped macro "dsl_fits " h:ident : tactic =>
   `(tactic| (
     intro x a slot b _ _ _ _ _
     simp only [$h:ident, LeanSVM.Writes.putPubkey, LeanSVM.Writes.putPubkeyWords, LeanSVM.Writes.put,
       LeanSVM.Writes.nil, LeanSVM.Verify.HandlerContract.Contract.Fits]
     repeat' apply And.intro
-    all_goals
-      dsl_each
-        dsimp only
-        decide))
+    all_goals dsl_words))
 
 /-- A property of every element of `Fin k`, for a literal `k`. -/
 scoped macro "dsl_fin " t:tacticSeq : tactic =>
@@ -141,9 +149,7 @@ scoped macro_rules
         dsl_fin
           simp only [$h:ident, LeanSVM.Writes.putPubkey, LeanSVM.Writes.putPubkeyWords, LeanSVM.Writes.put,
             LeanSVM.Writes.nil, LeanSVM.Verify.HandlerContract.Contract.Fits]
-          dsl_each
-            dsimp only
-            decide
+          dsl_words
     | fail "dsl_safe: each written account needs a spec with `writable := true` and `owner := .program`, two \
         written accounts a pair in `distinct`, and every write inside `minSize`"))
 

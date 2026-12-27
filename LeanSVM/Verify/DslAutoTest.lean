@@ -46,6 +46,14 @@ def two : DslMultiWrite.VerifiedHandlerN 2 (Fin 3) 1 UInt64 UInt64 where
 
 example : one.toUpdateN.Safe := by dsl_safe one
 example : one.toUpdateN.Bounded := by dsl_bounded one
+/-- The writes of a record, built by a definition of its own. -/
+def record (a : UInt64) : Writes := Writes.put 0 a (Writes.put 40 a Writes.nil)
+
+def viaRecord : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { targets := fun _ => 0, specs := [(0, cell)], distinct := [], read := Query.word 0 0
+    compute := fun a _ => Pure.pure a, fields := fun _ _ _ a => record a, event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
+
+example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
 
