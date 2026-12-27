@@ -106,6 +106,11 @@ example : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) :=
 open CreateTokenHandlerTest in
 example : Clears (Handler.createAccountEntry (.token vaultAccount) initPool) := by calls_clear
 
+/-! Writing to the log, as an event does. -/
+
+example : CpiSafeCalm.Calm (fun s => SvmStep.ok () { s with logs := s.logs ++ ["a"] }) := by calm
+example : CpiInvokeClear.Blind (fun s => SvmStep.ok () { s with logs := s.logs ++ ["a"] }) := by calm
+
 end LeanSVM.Verify.CpiSafeTest
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeTest."
