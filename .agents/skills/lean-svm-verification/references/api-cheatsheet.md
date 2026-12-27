@@ -641,7 +641,7 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 - `LocalTxSetup`, `SlotFacts`, `svm_chain_fwd`, `svm_slots_writable`, `svm_dirty_frame`, `svm_raw_close`.
 
 ## §35 `CpiInvokeAuto` (`import LeanSVM.Verify.CpiInvokeAuto`)
-- Key-resolved CPI account metas, `ixData` reads, PDA signer-seed extraction, `invokeSigned_spec` (831 hb), `createAccount_pda_spec` (244 hb), `allocateWithSeeds_pda_spec`.
+- Key-resolved CPI account metas, `ixData` reads, PDA signer-seed extraction, `invokeSigned_spec` (831 hb).
 
 ## §36 `HandlerStepAuto` (`import LeanSVM.Verify.HandlerStepAuto`)
 - `svm_peel_body`, `svm_step_one`, `@[svm_step_spec]`: single-pass straight-line symbolic stepper for guards, loads/writes, checked math (`checkedDiv64`), syscalls, `StackRoom`, and `MemStackOr` (226 hb 15-step).

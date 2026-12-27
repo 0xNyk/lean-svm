@@ -295,9 +295,8 @@ NOT covered by `Transactions`, so a promise says nothing about these:
 - The rent check at the end of a transaction, which is not applied.
 
 Also not covered (`lean-svm#197`): programs that make the same call twice with identical memory (here they get the
-same answer twice), SPL Token multisig transfers, programs that read the Instructions sysvar, calls that pass a
-writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
-bytes.
+same answer twice), SPL Token multisig transfers, programs that read the Instructions sysvar, programs that use
+secp256k1 recovery, and programs that read an account's rent-epoch bytes.
 
 For a call made with `invokeBoundExt`, `call_recorded` (`LeanSVM/Verify/CallRecord.lean`) gives the recorded call: its
 program, its accounts with their flags, and its data. `call_keeps` says which memory the call left alone, and
