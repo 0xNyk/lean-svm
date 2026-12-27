@@ -167,4 +167,15 @@ def quotientEntry (input : Ptr) : SolanaM Unit := do
   let w := if v == 18446744073709551615 then v else if v * z == a * 10000 then v else v + 1
   log64 v w 0 0 0
 
+/-- A bound that multiplies by zero, as an index into records of no size does. The compiled code has lost the product,
+and the branch that fails is reached on no input. -/
+def zeroStrideEntry (input : Ptr) : SolanaM Unit := do
+  let x ← loadU64 input
+  let i ← loadU64 input 8
+  if x + i * 0 ≤ 18446744073709551615 then
+    let y ← loadU64 input 16
+    log64 x y 0 0 0
+  else
+    SolanaM.fail 1
+
 end LeanSVM.Verify.MeaningJoinTest

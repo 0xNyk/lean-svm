@@ -2426,7 +2426,8 @@ elab_rules : tactic
     let own := (sourceDefs env kept (← Same.sides g).2).filter fun n => !kept.contains n && !copies.contains n
     let defs := own ++ copies
     let stx ← `(tactic| simp (config := { failIfUnchanged := false, implicitDefEqProofs := false }) only [
-      UInt64.add_zero, UInt64.zero_add, src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind, dite_eq_ite,
+      UInt64.add_zero, UInt64.zero_add, UInt64.mul_zero, UInt64.zero_mul,
+      src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind, dite_eq_ite,
       ite_band, ite_bor, ite_beq, ite_bxor, ite_bnot, ite_andP, ite_not, ite_iteBool,
       ite_iteProp, bool_and, bool_or, bool_not, bool_beq, eq_self, ne_eq, bne, ge_iff_le,
       gt_iff_lt, decide_eq_true_eq, beq64, beq32, beq16, beq8, reduceIte, ite_true, ite_false, Bool.false_eq_true,
