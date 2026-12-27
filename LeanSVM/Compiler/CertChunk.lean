@@ -133,7 +133,9 @@ section
 open Lean Elab Term Meta
 
 /-- `data_term% t` builds the term `t`, written with constructors, lists, pairs, structure instances and
-    literals, field by field from the expected type: no unification. Anything else is elaborated as usual. -/
+    literals, field by field from the expected type, without unification: the usual elaboration of a
+    certificate's large data takes many times as long. Anything else is elaborated as usual. It is not trusted:
+    the kernel checks the term, as with `byte_list%`. -/
 partial def buildData (cache : IO.Ref (Std.HashMap (Expr × Nat) Expr)) (stx : Syntax) (type : Expr) :
     TermElabM Expr := do
   let fallback : TermElabM Expr := do
