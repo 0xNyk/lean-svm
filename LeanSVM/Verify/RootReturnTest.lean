@@ -2,12 +2,12 @@ import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DispatchRows
 import LeanSVM.Input
 
-open LeanSVM LeanSVM.Input
-
 /-!
 `entry` and `pick` refuse with the same error. Lean binds the value once, so a refusal inside the inlined `pick` returns
 a register that holds a constant, with no branch beside it. The lowering certificate accepts it from the register facts.
 -/
+
+open LeanSVM LeanSVM.Input
 
 namespace LeanSVM.Verify.RootReturnTest
 def a (input : Ptr) : SolanaM Unit := storeU8 input 0 1
