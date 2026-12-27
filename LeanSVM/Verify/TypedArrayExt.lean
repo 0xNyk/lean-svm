@@ -297,7 +297,7 @@ theorem updateSlotField_spec {α β : Type}
    arrayView_after_slotFieldWrite hf decodeElem hLocal hi hFit hW,
    arraySnapshot_after_slotFieldWrite hf decodeElem hLocal hi hFit hW⟩
 
-/-! ### 2. True Early-Exit `findFirstSlotEarly` (Gap 4.3) -/
+/-! ### 2. Early-exit `findFirstSlotEarly` -/
 
 /-- Recursive first-match scan over slots `[i, count)` with true early exit:
     returns `i` immediately upon the first `pred (slotAddr base i stride) = true`,

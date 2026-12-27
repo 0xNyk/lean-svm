@@ -21,7 +21,7 @@
        existentially quantifies a witness record `S` (or `List S` / `Option S`) and verifies
        that every non-exempt field of `S` is projected/constrained in the existential body.
 
-  Zero extra axioms (`Lean.MetaM` metaprogramming utility only; never used in proofs).
+  Zero extra axioms (`Lean.MetaM` metaprogramming utility only).
 -/
 module
 

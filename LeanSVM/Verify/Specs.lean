@@ -2,7 +2,7 @@
   LeanSVM.Verify.Specs
   Bidirectional one-step specifications (`_ok_iff`, `_ok`, `_succeeds`) and
   Lean 4.36 `Std.Do` / `mvcgen` Hoare-logic integration (`LawfulMonad SolanaM`,
-  `WP SolanaM`, `WPMonad SolanaM`, `@[spec]` Hoare triples) for every `SolanaM` primitive:
+  `WP SolanaM`, `WPMonad SolanaM`, `@[spec]` Hoare triples) for these `SolanaM` primitives:
   - `SolanaM.pure`, `SolanaM.fail`, `SolanaM.require`, `SolanaM.bind`
   - `rawLoadU8/16/32/64`, `loadU8/16/32/64`, `rawStoreU8/16/32/64`, `storeU8/16/32/64`
   - `checkedAdd64`, `checkedSub64`, `checkedMul64`, `Math.mulDiv64`, `Math.mulDiv64Ceil`

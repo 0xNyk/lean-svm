@@ -1,12 +1,14 @@
 /-
   Examples.BondingCurve
   Solana Bonding Curve Token Launchpad (Pump-style virtual constant-product curve)
-  written in Lean 4 with kernel-checked curve-invariant & solvency proofs.
+  written in Lean 4. Theorems: `curve_buy_preserves_k` (the buy formula does not lower `vSol * vTok`),
+  `curve_sell_bounded_by_reserve` (the sell formula pays less than `vSol`),
+  `entrypoint_initCurve_commit_wire` (`InitCurve`) and `entrypoint_sell_postBurn_frame` (`Sell`).
 
   Features:
   - Virtual-reserve constant-product curve (`virtualSol * virtualTokens = k`)
   - Works with both SPL Token and SPL Token-2022 mints via PDA-signed `MintTo` & `Burn` CPIs.
-  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault -> saves 1,000+ CUs)
+  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault)
   - Configurable protocol fee bps + hard `maxSupply` cap + buyer/seller slippage protection
 
   Curve State Account Layout (96 bytes):
