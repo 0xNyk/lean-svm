@@ -21,7 +21,7 @@ set -euo pipefail
 
 lake build lean-svm \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
+  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest
 
@@ -115,6 +115,9 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
   fi
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
+# The same error refused in the entry function and in a function inlined into it.
+root=LeanSVM.Verify.RootReturnTest
+passes "$root" "$root.entry" certifiedElf_so
 # A call to another program with one account and no `calls_clear` lemma.
 refused "$sys" "$sys.invokeEntry" "is not shown to read only memory the program may show"
 # A call with no account and no seed is, from the program's `calls_clear` lemma.

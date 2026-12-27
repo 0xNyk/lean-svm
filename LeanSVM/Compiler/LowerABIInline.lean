@@ -1787,18 +1787,32 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
           exact JpEnvRel.nil _ _ _
   next => contradiction
 
-theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+/-- What `NodeSimulation` says about one related pair of states. -/
+def NodeStep (ctx : LowerCtx) (n : LowerNode) (x : Input) (ms : MonoState) (ic : IRCursor)
+    (cs : List IRCursor) : Prop :=
+  (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+    ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
+  (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+      StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs')
+
+/-- `unwind_sound` for one pair of states, so the caller can use what it knows about them. -/
+theorem unwind_step {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
     (hm : n.kont = .loop i ds) (hu : checkUnwind ctx n ds = true)
-    (base : NodeSimulation ctx {n with kont := .direct i}) : NodeSimulation ctx n := by
-  intro ks x ms ic cs hr hp
+    {ks : List CallFrameRel} {x : Input} {ms : MonoState} {ic : IRCursor} {cs : List IRCursor}
+    (hr : StateRelWith abiK ctx n ks x ms ic cs)
+    (base : StateRelWith abiK ctx {n with kont := .direct i} ks x ms ic cs →
+      NodeStep ctx {n with kont := .direct i} x ms ic cs) :
+    NodeStep ctx n x ms ic cs := by
   obtain ⟨code, env, k, mc, he, hc, hk, hd,
     hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ := hr
   change ABIFramesScoped ctx x _ _ n.irLoc.helperLabel? n.kont _ _ _ at hk
   rw [hm] at hk
   cases hk with
   | lift h =>
-    obtain ⟨h1, h2⟩ := base ks x ms ic cs
-      ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ hp
+    obtain ⟨h1, h2⟩ := base
+      ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩
     refine ⟨h1, fun c e k' m hm' => ?_⟩
     obtain ⟨j, hj, rest⟩ := h2 c e k' m hm'
     exact ⟨j, ctx.succsOf_mono hj rfl fun h => (LowerNode.anyNode_direct hm).symm.trans h, rest⟩
@@ -1840,6 +1854,10 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
             exact JpEnvRel.nil _ _ _
     next => contradiction
 
+theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+    (hm : n.kont = .loop i ds) (hu : checkUnwind ctx n ds = true)
+    (base : NodeSimulation ctx {n with kont := .direct i}) : NodeSimulation ctx n :=
+  fun ks x ms ic cs hr hp => unwind_step hm hu hr fun h => base ks x ms ic cs h hp
 
 /-- A constructor return materializes its tag and joins the caller's two block parameters. -/
 def checkJoinedStepReturnSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
