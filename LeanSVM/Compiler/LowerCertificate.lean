@@ -155,15 +155,6 @@ entries of the join points which that node captures, and the kernel then compute
 (`jpProtected_of_masks`). Sets are bits because the kernel computes `Nat.land`, `Nat.lor` and
 `Nat.shiftRight` directly. -/
 
-/-- `Nat.testBit` by the operations that the kernel computes directly. -/
-def hasBit (m i : Nat) : Bool := Nat.beq (Nat.land (Nat.shiftRight m i) 1) 1
-
-theorem hasBit_eq (m i : Nat) : hasBit m i = m.testBit i := by
-  have h : Nat.land (Nat.shiftRight m i) 1 = (m >>> i) % 2 := Nat.and_one_is_mod _
-  rw [hasBit, h, Nat.testBit_eq_decide_div_mod_eq, Nat.shiftRight_eq_div_pow, Bool.eq_iff_iff,
-    decide_eq_true_eq]
-  exact ⟨Nat.eq_of_beq_eq_true, fun h => by rw [h]; rfl⟩
-
 mutual
 /-- Every register that `avoids` inspects in the representation has its bit in `R`. -/
 def regsWithin (R : Nat) : VarRep → Bool

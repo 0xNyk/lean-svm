@@ -1762,7 +1762,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "".intercalate (lowerChecks.map fun (name, stmt) =>
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
+      -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
+      let tactic := if name == "lowerCoverage" then "kernel_rfl" else "decide +kernel"
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by {tactic}\n") ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
