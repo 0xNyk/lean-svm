@@ -44,6 +44,22 @@ elab "dsl_unfold_queries" : tactic => do
     let unfolded ← deltaExpand type found.contains
     replaceMainGoal [← goal.replaceTargetDefEq (← Core.betaReduce unfolded)]
 
+open Lean Meta Elab Tactic in
+/-- Unfold the program's own definitions in the goal: an offset that depends on a byte of the data is often a function
+of the program with a few values. -/
+elab "dsl_delta_own" : tactic => do
+  let goal ← getMainGoal
+  let type ← instantiateMVars (← goal.getType)
+  let env ← getEnv
+  let library := [`Init, `Std, `Lean, `LeanSVM]
+  let own := type.getUsedConstants.filter fun name =>
+    let other := match env.getModuleIdxFor? name with
+      | some i => !library.contains env.header.moduleNames[i.toNat]!.getRoot
+      | none => true
+    other && (env.find? name).any fun info => info.hasValue
+  let unfolded ← deltaExpand type own.contains
+  replaceMainGoal [← goal.replaceTargetDefEq (← Core.betaReduce unfolded)]
+
 /-- Membership in a literal list, with an unknown part of the element. -/
 scoped macro "dsl_mem" : tactic =>
   `(tactic| (
@@ -165,7 +181,10 @@ scoped macro "dsl_in_spec " sat:term : tactic =>
     show LeanSVM.Verify.Query.Fits _ _ _ _
     apply fits_of_specs $sat
     case mem => dsl_mem
-    all_goals decide))
+    all_goals first
+      | decide
+      | (dsl_delta_own; repeat' split
+         all_goals decide)))
 
 /-- `Bounded` of a handler: the specs are well formed and every read is inside a declared size. -/
 scoped syntax (name := dsl_boundedTac) "dsl_bounded " ident (ppSpace colGt term:max)* : tactic

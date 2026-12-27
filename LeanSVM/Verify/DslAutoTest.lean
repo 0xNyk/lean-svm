@@ -53,6 +53,16 @@ def viaRecord : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
   { targets := fun _ => 0, specs := [(0, cell)], distinct := [], read := Query.word 0 0
     compute := fun a _ => Pure.pure a, fields := fun _ _ _ a => record a, event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
 
+/-- An offset that a byte of the data chooses. -/
+def pick (k : UInt8) : UInt64 := if k == 0 then 8 else 16
+
+def chosen : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with read := do
+      let k ← Query.byte 0 0
+      Query.word 0 (pick k) }
+
+example : chosen.toUpdateN.Bounded := by dsl_bounded chosen
+
 example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
