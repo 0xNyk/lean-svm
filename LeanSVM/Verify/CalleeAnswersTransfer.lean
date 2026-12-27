@@ -125,7 +125,7 @@ private theorem ownChange_refl (program : Pubkey) (writable : Bool) (a : CpiAcco
 
 /-- What a successful instruction did to every account: see the module's header. `plain`: the account that pays is not
 a wrapped-SOL account, so no lamports move. `other`: the caller of this program is not the token program. -/
-theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+private theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spl : SplTransferCall (Fin n) α β} (declared : ∀ a slot new p, (h c.slot).after a slot new p = spl.run a new p)
     (classic : spl.programs = .classic) (whole : ms.length = n)
@@ -134,6 +134,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
     {caller : Pubkey} (other : caller ≠ splTokenProgId) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
     {st post : SvmState} (policy : CpiPolicyNested pid st.cpiHandler)
     (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (lens : st.callerSlots = (serializeTx c ms sg ix pid).callerSlots)
     (none_ : st.cpiCalls = []) (run : Handler.entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post)
     (fits : n < 2 ^ 64 := by decide) :
     (∀ m ∈ ms,
@@ -143,7 +144,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         new.data.length = old.data.length ∧ new.lamports = old.lamports) ∧
       ∀ call ∈ post.cpiCalls, call.program ≠ pubkeyToBytes caller := by
   obtain ⟨count, v, new, b, before, done, -, saw, -, -, -, -, at_, memory, low, -, silent, handlerIs, -, -, -, -,
-    wrote, stepped, -, made_, writes_, -, is, unique, sameMem, -⟩ :=
+    wrote, stepped, -, made_, writes_, lensBefore, is, unique, sameMem, -⟩ :=
     Handler.ran_from h safe bound bounds same stack now none_ run fits
   subst is
   let b := canonical (ix := ix) (sg := sg) bounds pid
@@ -237,6 +238,9 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
     (handlerIs ▸ policy).1 mem inv (Or.inr ⟨token_, by
       rw [op]
       decide⟩)
+  have own : ∀ j : Fin ms.length, OwnRecord before (b.slotPtr j.val) := fun j =>
+    (OwnRecord.of_bundle b (fullAt j)).of_header (lensBefore.trans lens) (by have := (info j).2; omega)
+      fun x from_ to_ _ => (b.hdr_unchanged_of_inDirtyDataSlots memory (fullAt j) x ⟨from_, to_⟩).symm
   -- what the token program changes, for both kinds of authority
   have effects : (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
         ¬ SplTransferFootprintGen (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val) x →
@@ -252,7 +256,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
       have facts := tokenTransferChecked_general_ok_of_model (hCpi := before.cpiHandler) known rfl (by
         rw [low]
         decide) high (info _).1 (inside _) token (info _).1 srcRoom (info _).1 dstRoom (info _).1 mintRoom
-        (info (idx signer)).1 (inside _) keysApart slotsApart sent
+        (info (idx signer)).1 (inside _) keysApart slotsApart (own _) (own _) (own _) sent
       exact ⟨facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
@@ -269,7 +273,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
           change ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat
           omega) (hSeedNW := by
           change (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat + 32 < 2 ^ 64
-          omega) keysApart slotsApart sent
+          omega) keysApart slotsApart (own _) (own _) (own _) sent
       exact ⟨facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
         facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
@@ -468,6 +472,18 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         rw [hMax] at apart_
         rw [lenNat, lenNat]
         exact Or.inr apart_) one
+    (fun e listed => by
+      have window : ∀ j : Fin ms.length, CpiInvokeAuto.AccWindow (b.slotPtr j.val) := fun j => by
+        have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+        have := info j
+        exact ⟨by omega, by omega⟩
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+      rcases listed with rfl | rfl | rfl | rfl
+      all_goals exact window _)
+    (fun a member => by
+      obtain ⟨j, rfl⟩ := inViews a member
+      exact own j)
+    (spl.lens_run run_)
   have asBefore : ∀ j : Fin ms.length, cpiSnapshot umem (expectedCpiInfo before 0 (b.slotPtr j.val)) =
       cpiSnapshot before.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) := fun j => by
     have here := info j
@@ -656,7 +672,7 @@ theorem runs_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
     exact plain
   obtain ⟨each, elsewhere⟩ := rules_of_transfer h safe bound declared classic listed apart clean native other
     bounds (st := { serializeTxWithCpi c (metasOf accounts) sg ix pid inner with
-      linkedCalleeProgs := linked, cpiReturnDataHandler := returns }) policy rfl rfl rfl rfl run fits
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns }) policy rfl rfl rfl rfl rfl run fits
   have account : ∀ a ∈ accounts, ({ key := a.1, isWritable := a.2.1 } : TxAccMeta) ∈ metasOf accounts :=
     fun _ member => List.mem_map_of_mem member
   refine ⟨post, run, fun a member => ?_, ?_, elsewhere⟩
@@ -771,7 +787,6 @@ theorem runs_of_quiet {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   · rw [calls]
     exact fun _ listed => nomatch listed
 
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.rules_of_transfer"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.runs_of_transfer"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.runs_of_quiet"
 
