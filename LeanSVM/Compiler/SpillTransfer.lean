@@ -4714,6 +4714,15 @@ private theorem spillAlloc_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp spHi fr
       rw [keep _ (by omega)]
       exact val
 
+/-- An `accIdx` arm of a walk edge that keeps its value, whether or not the arm has to split on its flags first. -/
+local macro "keepIdx" d:ident inB:ident : tactic => do
+  let h := Lean.mkIdent `hSpec
+  let b := Lean.mkIdent `hBR
+  let lem := Lean.mkIdent `modelsWalk_idxFree_le
+  `(tactic| first
+    | exact $lem $h $b
+    | (cases $d:ident <;> (try cases $inB:ident) <;> exact $lem $h $b))
+
 theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     (preEnv postEnv : SpillEnv) (s : Stmt) (st st' : IRState)
     (walk? : Option SpillWalkSpec := none) (useWalk : Bool := false) (accClean : Bool := true)
@@ -7694,7 +7703,7 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
                 change ((bindParallelVals st (params.toList.zip (args.toList.map st.vregs))).vregs r).toNat = _
                 omega
               exact ⟨Nat.zero_le _, hPtr.trans (accWalk_zero ws.accs).symm⟩
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+            · exact modelsWalk_idxFree_le hSpec hBR
           case accIdx d next inB =>
             cases next
             · cases inB
@@ -7713,8 +7722,8 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
                   exact ⟨⟨Nat.zero_le _, fun h => Bool.noConfusion h⟩, by
                     change (bindParallelVals st (params.toList.zip (args.toList.map st.vregs))).vregs r = _
                     simp [hBR]⟩
-              · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+              · keepIdx d inB
+            · keepIdx d inB
           all_goals exact modelsWalk_idxFree_le hSpec hBR
         · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMemD ⟨v, hv⟩),
             SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
@@ -7764,14 +7773,14 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
               all_goals try exact modelsWalk_idxFree_le hSpec hBR
               rw [beq_iff_eq.mp hSpec] at hBR
               exact ⟨hkSucc, hBR.2.2⟩
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+            · exact modelsWalk_idxFree_le hSpec hBR
           case accIdx d next inB =>
             cases next
             · cases inB
               · rw [beq_iff_eq.mp hSpec] at hBR
                 exact ⟨⟨hkSucc, fun h => Bool.noConfusion h⟩, hBR.2⟩
-              · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+              · keepIdx d inB
+            · keepIdx d inB
           all_goals exact modelsWalk_idxFree_le hSpec hBR
         · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMemD ⟨v, hv⟩),
             SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
@@ -7849,15 +7858,15 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
             · cases kind
               all_goals try exact modelsWalk_idxFree_le hSpec hBR
               exact ⟨hkIdx, (walkAt r hSpec).2⟩
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+            · exact modelsWalk_idxFree_le hSpec hBR
           case accIdx d next inB =>
             cases next
             · cases inB
               · cases d
-                · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+                · exact modelsWalk_idxFree_le hSpec hBR
                 · exact ⟨⟨hkIdx, fun h => Bool.noConfusion h⟩, (remAt r (beq_iff_eq.mp hSpec)).2⟩
-              · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
-            · first | exact modelsWalk_idxFree_le hSpec hBR | (cases d <;> (try cases inB) <;> exact modelsWalk_idxFree_le hSpec hBR)
+              · keepIdx d inB
+            · keepIdx d inB
           all_goals exact modelsWalk_idxFree_le hSpec hBR
         · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMemD ⟨v, hv⟩),
             SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
