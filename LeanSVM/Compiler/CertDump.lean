@@ -296,9 +296,41 @@ private def renderCellFacts (facts : List CellNormal.FuncFacts) : String :=
   "".intercalate (facts.zipIdx.map fun (f, i) => func f i) ++
   s!"def cellFacts : _root_.List {t} :=\n  " ++ wrapLines 2 116 ("[" ++ ", ".intercalate names ++ "]") ++ "\n"
 
+/-- A `forwardOpt` step that is too large for one kernel check: the names of its parts and the block
+    ranges `(first, count)` of its theorems. -/
+private structure MaskPieces where
+  num : Nat
+  before : String
+  after : String
+  cert : String
+  blocks : Nat
+  ranges : List (Nat × Nat)
+
+/-- The entry facts of one block theorem: the kernel needs about 10 GB for this many. -/
+private def maskPieceFacts : Nat := 20000
+
+/-- The block ranges of a step, or `none` when one theorem is enough for it. -/
+private def maskRanges (f : Func) (c : OptimizeProofs.ForwardMaskCert) : Option (List (Nat × Nat)) := Id.run do
+  let sizes := f.blocks.toList.map fun b => ((c.blocks.get b.id).map (·.ids.length)).getD 0
+  if sizes.sum ≤ maskPieceFacts then return none
+  let mut ranges : Array (Nat × Nat) := #[]
+  let mut first := 0
+  let mut count := 0
+  let mut facts := 0
+  for n in sizes do
+    if count > 0 && facts + n > maskPieceFacts then
+      ranges := ranges.push (first, count)
+      first := first + count
+      count := 0
+      facts := 0
+    count := count + 1
+    facts := facts + n
+  return some (ranges.push (first, count)).toList
+
 /-- `optCert` with every function body and every step under a name of its own: Lean's time limit is per
-    declaration, and one literal of the whole trace passes it. A body that several steps share is written once. -/
-private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run do
+    declaration, and one literal of the whole trace passes it. A body that several steps share is written once.
+    Also, per trace and step, the pieces of the steps that are proved in pieces. -/
+private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String × List (List (Option MaskPieces)) := Id.run do
   let mut defs : Array String := #[]
   let mut funcs : Std.HashMap String String := ∅
   let mut steps := 0
@@ -311,31 +343,45 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run
       let name := s!"optFn_{funcs.size}"
       (name, defs.push s!"def {name} : _root_.LeanSVM.Compiler.Func :=\ndata_term% {text}\n\n", funcs.insert text name)
   let mut traces : Array String := #[]
+  let mut pieces : Array (List (Option MaskPieces)) := #[]
   for trace in c.entryTrace :: c.helperTraces do
     let mut names : Array String := #[]
+    let mut tracePieces : Array (Option MaskPieces) := #[]
     for (st, cert) in trace do
       let (before, d, fs) := func st.before defs funcs
       let (after, d, fs) := func st.after d fs
       defs := d
       funcs := fs
       let name := s!"optStep_{steps}"
+      let num := steps
       steps := steps + 1
+      let mut certText := fmtCompact 4 (reprStr cert)
+      let mut piece : Option MaskPieces := none
+      if let .forwardMask m := cert then
+        let mask := s!"optMask_{num}"
+        defs := defs.push (s!"def {mask} : _root_.LeanSVM.Compiler.OptimizeProofs.ForwardMaskCert :=\n" ++
+          s!"data_term% {fmtCompact 2 (reprStr m)}\n\n")
+        certText := s!"_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardMask {mask}"
+        piece := (maskRanges st.before m).map fun ranges =>
+          { num, before, after, cert := mask, blocks := st.before.blocks.size, ranges }
+      tracePieces := tracePieces.push piece
       defs := defs.push (s!"def {name} : _root_.LeanSVM.Compiler.OptStep × " ++
         "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert :=\n" ++
-        s!"  ⟨⟨{fmtCompact 4 (reprStr st.kind)}, {before}, {after}⟩,\n  {fmtCompact 4 (reprStr cert)}⟩\n\n")
+        s!"  ⟨⟨{fmtCompact 4 (reprStr st.kind)}, {before}, {after}⟩,\n  {certText}⟩\n\n")
       names := names.push name
     traces := traces.push (wrapLines 4 116 ("[" ++ ", ".intercalate names.toList ++ "]"))
+    pieces := pieces.push tracePieces.toList
   let mut helpers : Array String := #[]
   for f in c.optHelpers do
     let (name, d, fs) := func f defs funcs
     defs := d
     funcs := fs
     helpers := helpers.push name
-  return "".intercalate defs.toList ++
+  return ("".intercalate defs.toList ++
     "def optCert : _root_.LeanSVM.Compiler.OptimizeProofs.OptProgramCert where\n" ++
     s!"  entryTrace :=\n    {traces[0]!}\n" ++
     "  optHelpers :=\n    " ++ wrapLines 4 116 ("#[" ++ ", ".intercalate helpers.toList ++ "]") ++ "\n" ++
-    "  helperTraces :=\n    " ++ wrapLines 4 116 ("[" ++ ", ".intercalate (traces.toList.drop 1) ++ "]") ++ "\n\n"
+    "  helperTraces :=\n    " ++ wrapLines 4 116 ("[" ++ ", ".intercalate (traces.toList.drop 1) ++ "]") ++ "\n\n", pieces.toList)
 
 /-- Block entries that one definition of a spill certificate holds. -/
 private def spillGroupBlocks : Nat := 16
@@ -1052,15 +1098,36 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
 
 /-- The optimizer replay of one function, a step at a time: the theorems about the steps, which may
     be compiled apart, and the text that joins them into `name : FunctionOptReplay`. -/
-private def renderOptChain (name raw opt trace : String) (steps : Nat) : List String × String :=
+private def renderOptChain (name raw opt trace : String) (steps : Nat) (pieces : List (Option MaskPieces)) :
+    List String × String :=
+  let p := "_root_.LeanSVM.Compiler.OptimizeProofs."
   let r := "_root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay"
   let step (k : Nat) := s!"({trace}[{k}]!)"
   let before (k : Nat) := if k == 0 then raw else s!"{step (k - 1)}.1.after"
-  let thms := (List.range steps).map fun k =>
-    s!"theorem {name}Step_{k} : _root_.LeanSVM.Compiler.OptimizeProofs.validateOptStepWithCert\n" ++
-    s!"    {step k}.1 {step k}.2 = true := by decide +kernel"
+  let stepType (k : Nat) :=
+    s!"theorem {name}Step_{k} : {p}validateOptStepWithCert\n    {step k}.1 {step k}.2 = true"
+  let parts : List (List String × String) := (List.range steps).map fun (k : Nat) =>
+    match (pieces.getD k none : Option MaskPieces) with
+    | none => ([s!"{stepType k} := by decide +kernel"], "")
+    | some m =>
+      let args := s!"{m.before} {m.after} {m.cert}"
+      let part (label statement : String) := s!"theorem optStep{label} : {p}{statement} = true := by decide +kernel\n"
+      let blocks := m.ranges.zipIdx.map fun ((first, count), j) =>
+        part s!"Blocks_{m.num}_{j}" s!"checkForwardMaskBlocks {args} {first} {count}"
+      -- The ranges follow one another, so their theorems add up from the first.
+      let all : String × Nat := m.ranges.tail.zipIdx.foldl
+        (init := (s!"optStepBlocks_{m.num}_0", (m.ranges.headD (0, 0)).2)) fun acc (range, j) =>
+          (s!"({p}checkForwardMaskBlocks_add {args} 0 {acc.2} {range.2}\n      {acc.1} optStepBlocks_{m.num}_{j + 1})",
+            acc.2 + range.2)
+      ([part s!"Head_{m.num}" s!"checkForwardMaskHead {args}",
+          part s!"Table_{m.num}" s!"checkForwardMaskTable {m.cert}"] ++ blocks,
+        s!"{stepType k} :=\n  {p}validateOptStepWithCert_of_mask _ {args} (by kernel_rfl)\n" ++
+        s!"    ({p}checkForwardMaskStep_of_pieces {args} {m.blocks} (by kernel_rfl)\n" ++
+        s!"      optStepHead_{m.num} optStepTable_{m.num}\n      {all.1})\n\n")
+  let thms := parts.flatMap (·.1)
   let last := if steps == 0 then name else s!"{name}_{steps}"
   let join :=
+    "".intercalate (parts.map (·.2)) ++
     s!"def {last} : {r} :=\n" ++
     s!"  {r}.nil {before steps} {opt}\n" ++
     "    (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)\n" ++
@@ -1203,11 +1270,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   -- not fit one declaration's time limit together.
   let rc := "_root_.LeanSVM.Compiler.LowerRegFacts."
   let nc := "_root_.LeanSVM.Compiler.LowerNarrowMask."
+  let (optCertText, maskPieces) := renderOptCert res.optCert
   let entryOpt := renderOptChain "optEntry" "rawProg.entry" "optProg.entry" "optCert.entryTrace"
-    res.optCert.entryTrace.length
+    res.optCert.entryTrace.length (maskPieces.headD [])
   let helperOpt := (List.range res.optCert.helperTraces.length).map fun i =>
     renderOptChain s!"optHelper_{i}" s!"rawProg.helpers[{i}]!" s!"optCert.optHelpers[{i}]!"
-      s!"(optCert.helperTraces[{i}]!)" ((res.optCert.helperTraces[i]?.map List.length).getD 0)
+      s!"(optCert.helperTraces[{i}]!)" ((res.optCert.helperTraces[i]?.map List.length).getD 0) (maskPieces.getD (i + 1) [])
   let optThms := entryOpt.1 ++ helperOpt.flatMap (·.1)
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
     s!"def helperCertSpec_{i} : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
@@ -1367,7 +1435,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
     s!"{lowerText}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
-    renderOptCert res.optCert ++
+    optCertText ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\ndata_term% {renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
