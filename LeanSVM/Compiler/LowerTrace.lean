@@ -217,7 +217,7 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
-    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨#[], 0, #[]⟩⟩
+    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨.ofArray #[], 0, #[]⟩⟩
     let n : LowerNode := ⟨0, .unreach, loc, vars, jpMap, depth, .mem, [], kont⟩
     if let some a := LowerMemory.access? ctx n then
       if fn == a.name then return (.mem, a.rep, advance loc 1)

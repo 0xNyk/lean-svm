@@ -932,7 +932,7 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
         | succ h _ => cases h
       | running code env kont mc =>
         obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
-        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        have hmem : n' ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn'
         obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
         have down := hbot ic cs ic' cs' rfl rfl
         obtain ⟨last, z, hrun, hret, ho⟩ := ih k' (Nat.lt_succ_self k') _ y n' ks' ic' cs' hrest hmem hr' hg'
@@ -999,7 +999,7 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.
       nf.lift_entry (rf.lift_entry
         (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
-    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    have hm : n ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
     obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm
       (entry_rel initial start zero hr)
@@ -1131,7 +1131,7 @@ private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
       | running code env kont mc =>
         obtain ⟨_, hnext⟩ := hsim n hn blk0 ks ms ic cs entry reached hr
         obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
-        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        have hmem : n' ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn'
         obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
         have down := hbot ic cs ic' cs' rfl rfl
         have rest := ih k' (Nat.lt_succ_self k') _ s n' ks' ic' cs' hrest href hmem hr' hg' (hb.trans down)
@@ -1174,7 +1174,7 @@ theorem refused_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
     have entry : EntryRelWith (cellK rf.cert nf.cert) ctx :=
       nf.lift_entry (rf.lift_entry (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
-    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    have hm : n ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hstar
     have done := cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
       (entry_rel initial start zero hr) trivial (.refl _)

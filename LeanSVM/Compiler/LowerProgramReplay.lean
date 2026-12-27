@@ -434,7 +434,7 @@ def cellWitnessIR : Program :=
 
 def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
   let cont := match witnessEntry with | .letBind _ _ b => b | _ => .unreach
-  ⟨#[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
+  ⟨.ofArray #[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
      ⟨1, mixUnitBody, ⟨some "mixUnit", 0, 0⟩, [(10, .reg 0)], [], some 1, .control, [2, 4], .direct none⟩,
      ⟨2, .letBind 11 (.ctor 0 [.erased, .erased]) (.ret 11), ⟨some "mixUnit", 1, 0⟩,
        [(10, .reg 0)], [], some 1, .layout, [3], .direct none⟩,

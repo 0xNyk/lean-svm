@@ -847,14 +847,26 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
   -- `rest_k` is the nodes from chunk `k` on. An array built by appending or pushing is
   -- quadratic for the kernel, and a chain of conses is walked once.
   let ty := "_root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
+  -- The same nodes in blocks of 64, which is what the checks look a node up in (`NodeTable`).
+  let blockCount := (c.nodes.size + 63) / 64
+  let blocks := (List.range blockCount).map fun b =>
+    let ids := (List.range' (b * 64) 64).filter (· < c.nodes.size)
+    s!"def block_{b} : {ty} := data_term%\n" ++
+      wrapLines 2 116 ("[" ++ ", ".intercalate (ids.map fun i => s!"node_{i}") ++ "]")
+  let blockText :=
+    "\n".intercalate blocks ++ "\n" ++
+    s!"def nodeBlocks : _root_.List ({ty}) := data_term%\n" ++
+      wrapLines 2 116 ("[" ++ ", ".intercalate ((List.range blockCount).map (s!"block_{·}")) ++ "]") ++ "\n" ++
+    "theorem nodeBlocks_full : _root_.LeanSVM.Compiler.fullBlocks nodeBlocks = true := by kernel_rfl"
   let rests := (List.range (chunkCount c)).reverse.map fun k =>
     let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
     s!"def rest_{k} : {ty} :=\n  " ++
       "".intercalate (ids.map fun i => s!"node_{i} :: ") ++ s!"rest_{k + 1}"
   "\n".intercalate st.defs.toList ++ "\n\n" ++ "\n".intercalate chunks ++ "\n\n" ++
   s!"def rest_{chunkCount c} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
+  s!"{blockText}\n\n" ++
   "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-    s!"⟨_root_.Array.mk rest_0, {c.entry}, {hsStr}⟩"
+    s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩"
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. The last list proves those tables, one field each. -/
@@ -889,7 +901,8 @@ private def renderLowerChecks (ctx : LowerCtx) : String × List String × String
     s!"theorem restOk_{k} : rest_{k}.all nodePred = true :=\n" ++
     s!"  {c}CertChunk.all_of_split (a := chunk_{k}) (b := rest_{k + 1}) (by kernel_rfl) " ++
       s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
-  "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := restOk_0\n\n" ++
+  "theorem nodes_eq_rest : lowerCert.nodes.toList = rest_0 := by kernel_rfl\n\n" ++
+  "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := by\n  rw [nodes_eq_rest]\n  exact restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
   s!"    ({pred}) = true :=\n" ++
   s!"  {c}LowerStackCell.all_checkCellNode_of_tables\n" ++
