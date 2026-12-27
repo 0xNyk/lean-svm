@@ -313,6 +313,10 @@ theorem ite_known_false {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c =
     (if c then x else y) = y :=
   ite_eq_right (of_eq_false h)
 
+theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @ite α c i x y = @ite α c j x y := by
+  cases Subsingleton.elim i j
+  rfl
+
 theorem bind_congr {α β : Type} {a b : SolanaM α} (h : a = b) (f : α → SolanaM β) : (a >>= f) = (b >>= f) := by
   rw [h]
 
@@ -566,6 +570,19 @@ def constantIf? (e : Expr) : MetaM (Option Simp.Result) := do
     return some { expr := a[4]!, proof? := ← app ``ite_known_false (a.map some |>.push h) }
   return none
 
+/-- The `if` with the usual instance, where its own is still about a condition with an `if` on `true` or `false` in it.
+Both conditions are the same by computing, and then `simp` keeps the instance. -/
+def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
+  unless e.isAppOfArity ``ite 5 do return none
+  let a := e.getAppArgs
+  let constant (t : Expr) : Bool := t.isAppOfArity ``ite 5 && (t.getArg! 1).eq?.any fun (_, b, t) =>
+    t.isConstOf ``true && (b.isConstOf ``true || b.isConstOf ``false)
+  if (a[2]!.find? constant).isNone then return none
+  let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
+  if inst == a[2]! then return none
+  let proof ← app ``ite_instance #[a[0]!, a[1]!, a[2]!, inst, a[3]!, a[4]!]
+  return some { expr := mkAppN e.getAppFn (a.set! 2 inst), proof? := proof }
+
 /-- Takes the known branch of every `if` on a condition in `facts`, and changes nothing else: an `if` that comes
 later in the source has to stay as it is written, since the jumps to a join point are compared. -/
 def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
@@ -592,7 +609,7 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     let a := e.getAppArgs
     if e.isAppOfArity ``ite 5 then
       let some (holds, h) ← known? a[1]! | return .continue
-      let proof ← mkAppOptM (if holds then ``ite_known_true else ``ite_known_false) (a.map some |>.push h)
+      let proof ← app (if holds then ``ite_known_true else ``ite_known_false) (a.map some |>.push h)
       return .visit { expr := a[if holds then 3 else 4]!, proof? := proof }
     -- What is known may stand in a part that is not reached yet, and a join point does not carry it there.
     if e.isAppOfArity ``Decidable.decide 2 then
@@ -624,6 +641,7 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     -- What is known can leave a value that no longer depends on the other conditions.
     if e.isAppOfArity ``ite 5 && !(e.getArg! 0).isAppOf ``SolanaM && e.getArg! 3 == e.getArg! 4 then
       return .done { expr := e.getArg! 3, proof? := ← mkAppOptM ``ite_self ((e.getAppArgs.extract 0 4).map some) }
+    if let some r ← withUsualInstance? e then return .done r
     return .done { expr := e }
   return (← Simp.main e ctx {} { pre, post }).1
 
@@ -1303,7 +1321,7 @@ def asWhole? (e whole : Expr) (ra rb : Simp.Result) : SameM (Option Simp.Result)
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let f ← factOf c h positive
       let rule := if positive then ``ite_known_true else ``ite_known_false
-      let taken ← mkAppOptM rule (e.getAppArgs.map some |>.push f.proof)
+      let taken ← app rule (e.getAppArgs.map some |>.push f.proof)
       let x ← takeBranches #[f] arm.expr
       let y ← takeBranches #[f] whole
       unless x.expr == y.expr do return none
@@ -1757,6 +1775,18 @@ def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (c
     if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
   return none
 
+/-- `e` with their values for the named variables that are not `common`, down to what is. -/
+def byCommon (common : FVarId → Bool) (e : Expr) : MetaM Simp.Result := do
+  let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
+    unless d.userName.eraseMacroScopes == valueName do return out
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
+    if x.isFVar && !common x.fvarId! then return out.push (x, v, ← mkEqSymm d.toExpr) else return out
+  let mut out : Simp.Result := { expr := e }
+  for _ in equations do
+    let some equation := equations.find? fun (x, _, _) => mentions (· == x.fvarId!) out.expr | break
+    out ← out.mkEqTrans (← replaceBy #[equation] out.expr)
+  return out
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -1780,7 +1810,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let mut h := d.toExpr
         if d.userName.eraseMacroScopes == valueName then
           if let some (_, v, x) := t.eq? then
-            if x.isFVar && !mentions (· == x.fvarId!) type then
+            if x.isFVar && !common x.fvarId! && !mentions (· == x.fvarId!) type then
               ended := ended.push (x, v, h)
               continue
         for (x, v, e) in ended.reverse do
@@ -1788,10 +1818,18 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           let f ← withLocalDeclD `x (← inferType x) fun y => mkLambdaFVars #[y] (t.replaceFVar x y)
           t := f.beta #[v]
           h ← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f (← mkEqSymm e)) h) t
-        out := out.push (t, h, d.userName)
+        out := out.push (t, h, d.userName.eraseMacroScopes)
       return out
     -- An instance goes with its proposition.
     let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
+    -- What is known can be about a value that every jump has a name of its own for.
+    let known ← (goals.zip known).mapM fun (g, facts) => g.withContext do
+      let more ← facts.filterMapM fun (t, h, n) => do
+        if !mentions (!common ·) t || n == valueName && t.eq?.all (mentions (!common ·) ·.2.2) then return none
+        let r ← byCommon common t
+        if mentions (!common ·) r.expr then return none
+        return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
+      return facts ++ more
     let paths ← Paths.of common known (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
@@ -1823,36 +1861,14 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           | none => kept := kept.push (es, x)
       vars := kept
     -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
-    -- A variable that only one jump knows can stand for a value there, and then it is that value, down to what all
-    -- know.
-    let standsFor (g : MVarId) (e : Expr) : MetaM (Expr × Option Expr) := g.withContext do
-      unless e.isFVar && !common e.fvarId! do return (e, none)
-      let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
-        unless d.userName.eraseMacroScopes == valueName do return out
-        let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
-        return out.push (v, x, d.toExpr)
-      let some (v, x, h) := equations.find? (·.2.1 == e) | return (e, none)
-      let mut v := v
-      let mut h := h
-      for _ in equations do
-        let some (w, y, k) := equations.find? fun (_, y, _) =>
-            y.isFVar && y != x && !common y.fvarId! && mentions (· == y.fvarId!) v
-          | break
-        let f ← withLocalDeclD `x (← inferType y) fun z => mkLambdaFVars #[z] (v.replaceFVar y z)
-        h ← mkEqTrans (← mkExpectedTypeHint (← mkCongrArg f k) (← mkEq (f.beta #[w]) v)) h
-        v := f.beta #[w]
-      return (v, some h)
     let mut linked := #[]
     for (es, x) in vars do
       unless ← isValue (← inferType x) do continue
-      let stood ← (goals.zip es).mapM fun (g, e) => standsFor g e
-      let some (e, proofs) ← (paths.value goals common (stood.map (·.1))).run | continue
+      let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e
+      let some (e, proofs) ← (paths.value goals common (stood.map (·.expr))).run | continue
       unless e.isAppOfArity ``ite 5 do continue
-      let proofs ← (goals.zip stood).mapIdxM fun i (g, _, h?) => g.withContext do
-        let p := ((proofs.find? (·.1 == i)).map (·.2)).getD e
-        match h? with
-        | some h => mkEqTrans p h
-        | none => pure p
+      let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
+        mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
       linked := linked.push (x, ← mkEq e x, proofs)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
@@ -1871,12 +1887,15 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     let env' ← getEnv
     let mut assumed := #[]
     for (t, h, n) in known[0]! do
-      let p := t.replace fun e => (vars.find? (·.1[0]! == e)).map (·.2)
-      if mentions (!common ·) p then continue
-      let proofs := (known.extract 1).mapIdx fun i facts =>
-        let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
-        (facts.find? (·.1 == t)).map (·.2.1)
-      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+      -- What the first jump passes stands for the variable there. But it can be the term itself that all know it of.
+      for own in [false, true] do
+        let p := t.replace fun e => do
+          if own && !mentions (!common ·) e then none else (vars.find? (·.1[0]! == e)).map (·.2)
+        if mentions (!common ·) p || assumed.any (·.1 == p) then continue
+        let proofs := (known.extract 1).mapIdx fun i facts =>
+          let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
+          (facts.find? (·.1 == t)).map (·.2.1)
+        if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
     for (_, p, proofs) in linked do
       unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
