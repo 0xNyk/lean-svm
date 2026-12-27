@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Math
 
 /-!
 Programs whose branches come together again while the source goes on with what differed (lean-svm#173): limits and
@@ -132,5 +133,28 @@ def leftEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 24 reserve'
   storeU64 input 32 (buffer - fromBuffer)
   storeU64 input 40 rewards'
+
+/-- The next price: twice the last one if all was sold, half of it if little was, and within limits. Every path ends in
+a choice between two words, each on a condition of its own, and the compiler goes on from all of them in one place. -/
+@[inline] def nextPrice (price least sold offered pot : UInt64) : SolanaM UInt64 := do
+  if sold >= offered && pot > 0 then
+    if sold / pot >= 1000000 then return if price >= 500000000000 then 1000000000000 else price * 2
+    else
+      let cleared ← LeanSVM.Math.mulDiv64 sold 1000000 pot
+      return if cleared < least then least else cleared
+  else return if price / 2 < least then least else price / 2
+
+/-- Sets the next price and counts the round. -/
+def choiceEntry (input : Ptr) : SolanaM Unit := do
+  let price ← loadU64 input
+  let least ← loadU64 input 8
+  let sold ← loadU64 input 16
+  let offered ← loadU64 input 24
+  let pot ← loadU64 input 32
+  let next ← nextPrice price least sold offered pot
+  let round ← loadU64 input 40
+  SolanaM.require (round <= round + 1) 24
+  storeU64 input 0 next
+  storeU64 input 40 (round + 1)
 
 end LeanSVM.Verify.MeaningJoinTest

@@ -1636,8 +1636,10 @@ structure Gen where
 
 abbrev GenM := StateRefT Gen MetaM
 
-/-- One term of which all `es` are instances. The free variables `common` stay. -/
-partial def generalize (common : FVarId → Bool) (es : Array Expr) : GenM Expr := do
+/-- One term of which all `es` are instances. The free variables `common` stay. An instance is about the condition that
+stands beside it in the new term, which can be a variable: `expected` is its type there. -/
+partial def generalize (common : FVarId → Bool) (es : Array Expr) (expected : Option (MetaM Expr) := none) :
+    GenM Expr := do
   let e := es[0]!.consumeMData
   let es := es.map (·.consumeMData)
   let here := !mentions (!common ·) e
@@ -1646,7 +1648,8 @@ partial def generalize (common : FVarId → Bool) (es : Array Expr) : GenM Expr 
   let fresh : GenM Expr := do
     if let some (_, x) := (← get).vars.find? (·.1 == es) then return x
     if es.any (·.hasLooseBVars) then failure
-    let x ← mkFreshExprMVar (← inferType e)
+    let own ← inferType e
+    let x ← mkFreshExprMVar (← if own.isAppOf ``Decidable then expected.getD (pure own) else pure own)
     modify fun s => { s with vars := s.vars.push (es, x) }
     return x
   let out ← match e with
@@ -1654,8 +1657,9 @@ partial def generalize (common : FVarId → Bool) (es : Array Expr) : GenM Expr 
     let n := e.getAppNumArgs
     if e.isAppOf ``OfNat.ofNat && !es.all (· == e) then fresh
     else if es.all fun x => x.isApp && x.getAppFn == e.getAppFn && x.getAppNumArgs == n then
-      let args ← (List.range n).toArray.mapM fun i => generalize common (es.map (·.getAppArgs[i]!))
-      pure (mkAppN e.getAppFn args)
+      (List.range n).foldlM (init := e.getAppFn) fun f i => do
+        let domain : MetaM Expr := do return (← whnf (← inferType f)).bindingDomain!
+        return .app f (← generalize common (es.map (·.getAppArgs[i]!)) domain)
     else if (e.getAppFn.isLambda || e.getAppFn.isBVar) && es.all (·.isApp) then
       pure (.app (← generalize common (es.map (·.appFn!))) (← generalize common (es.map (·.appArg!))))
     else fresh
@@ -2051,6 +2055,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           assumed := assumed.push (← mkArrow a (← mkEq x e), ordered, impliedName)
     let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs whole)
+    -- A condition can stand beside the instance of another one. The kernel would refuse that only at the end.
+    if ← xs.anyM fun x => return (← inferType x).isProp then check statement
     let mut lctx := ctxs[0]!
     for d in ctxs[0]! do
       unless common d.fvarId do lctx := lctx.erase d.fvarId
@@ -2074,6 +2080,11 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         g.assign (← mkExpectedTypeHint proof (← g.getType))
     return some m.mvarId!
 
+/-- Whether a condition among the arguments `as` is another one among `as'`. Where it is put in, its instance may stay
+behind. -/
+def changesCondition (as as' : Array Expr) : MetaM Bool :=
+  (as.zip as').anyM fun (a, a') => do return a != a' && (← inferType a).isProp
+
 /-- Whether the source of the jump `j` can be written for the jump `j'` by its arguments: no variable that both know is
 passed as another value. The source can have that one for its own sake. -/
 def passesOwn (j j' : Jump) (as as' : Array Expr) : MetaM Bool := do
@@ -2091,10 +2102,12 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   unless as₀.size == as.size && (← passesOwn general j as₀ as) do return none
   let differ := (as₀.zip as).filter fun (a₀, a) => a₀ != a && a₀.hasFVar && !a₀.isAppOf ``Decidable
   let r' := r₀.replace fun e => (differ.find? (·.1 == e)).map (·.2)
+  let changes ← general.goal.withContext <| changesCondition as₀ as
   j.goal.withContext do
     let ctx ← getLCtx
     if mentions (!ctx.contains ·) r' then return none
     if r' == r then return some { expr := r' }
+    if changes then unless ← isTypeCorrect r' do return none
     let mine ← j.source.mkEqTrans (← settleAll j.known j.source.expr)
     let other ← settleAll j.known r'
     unless mine.expr == other.expr do return none
@@ -2127,6 +2140,7 @@ def tellsApart? (jumps : Array Jump) : SameM (Option (Array Fact)) := do
         let ctx ← getLCtx
         if mentions (!ctx.contains ·) c then return none
         if let some f := j.known.find? (·.cond == c) then return some f
+        unless ← isTypeCorrect c do return none
         let r ← normal c
         if r.expr.isTrue then return some ⟨c, true, ← r.getProof⟩
         if r.expr.isFalse then return some ⟨c, false, ← r.getProof⟩
@@ -2142,9 +2156,11 @@ def asBranches? (yes no : Jump) (c c' : Fact) : SameM (Option (Simp.Result × Si
   let as' ← no.goal.withContext no.args
   unless (← passesOwn yes no as as') && (← passesOwn no yes as' as) do return none
   let (r, r') := (yes.source.expr, no.source.expr)
+  let changes ← yes.goal.withContext <| changesCondition as as'
   let one (j : Jump) (f : Fact) (x y : Expr) : SameM (Option Simp.Result) := j.goal.withContext do
     let ctx ← getLCtx
     if mentions (!ctx.contains ·) x || mentions (!ctx.contains ·) y then return none
+    if changes then unless (← isTypeCorrect x) && (← isTypeCorrect y) do return none
     let some inst ← synthInstance? (mkApp (mkConst ``Decidable) f.cond) | return none
     let α ← inferType x
     let rule := if f.holds then ``ite_known_true else ``ite_known_false
