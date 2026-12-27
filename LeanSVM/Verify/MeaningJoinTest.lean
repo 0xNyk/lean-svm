@@ -97,4 +97,40 @@ def bandEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 40 (max (min least next) (min most (max least next)))
   storeU64 input 48 (distance next price)
 
+/-- `a + b`, or a refusal. -/
+@[inline] def plus (a b : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (a <= a + b) 24
+  return a + b
+
+/-- Pays one claim, and after the last one gives what is left in three pots to where it belongs. The source chooses
+amounts that are zero while claims are open; the compiler makes paths of the choices. -/
+def leftEntry (input : Ptr) : SolanaM Unit := do
+  let claims ← loadU64 input
+  let claim ← loadU64 input 8
+  let pool ← loadU64 input 16
+  let reserve ← loadU64 input 24
+  let buffer ← loadU64 input 32
+  let rewards ← loadU64 input 40
+  let owned := (← loadU64 input 48) != 0
+  let loose := (← loadU64 input 56) == 0
+  let named := (← loadU64 input 64) != 0
+  SolanaM.require (claim <= claims) 5
+  SolanaM.require (claim <= pool) 6
+  let claims := claims - claim
+  let pool := pool - claim
+  let done := claims == 0
+  let fromPool := if done then pool else 0
+  let fromBuffer := if done && loose then buffer else 0
+  let fromReserve := if done && !owned then reserve else 0
+  let poolIn := if owned then fromPool else 0
+  let bufferIn := if owned && !named then fromBuffer else 0
+  let reserve' ← plus (reserve - fromReserve) (← plus poolIn bufferIn)
+  let poolOut := if owned then 0 else fromPool
+  let rewards' ← plus rewards (← plus (← plus poolOut (fromBuffer - bufferIn)) fromReserve)
+  storeU64 input 0 claims
+  storeU64 input 16 (pool - fromPool)
+  storeU64 input 24 reserve'
+  storeU64 input 32 (buffer - fromBuffer)
+  storeU64 input 40 rewards'
+
 end LeanSVM.Verify.MeaningJoinTest
