@@ -118,17 +118,17 @@ private theorem get_build (k : Nat) :
     · simp [hk]
     · simp [hk]
 
-/-- The tree built from the numbers of the labels' names answers as the table does. -/
+/-- The tree built from the numbers of the labels' names answers as the table does. A name may occur twice:
+    `findLabelPc` takes the first entry, and so does the tree, since `insert` leaves a name that is there. The names
+    are written as lists of characters: the kernel takes `String.ofList` in its stride and `String.toList` very slowly. -/
 theorem findLabelPc_of_tree (table : List (String × Nat)) (names : List (List Char × Nat))
-    (entries : List (Nat × Nat × Nat)) (t : LabelTree)
+    (t : LabelTree)
     (written : sameList table (names.map fun p => (String.ofList p.1, p.2)) = true)
-    (numbered : sameList (names.map entry) entries = true)
-    (built : build entries .leaf = t) :
+    (built : build (names.map entry) .leaf = t) :
     ∀ name pc, find t name = .ok pc → findLabelPc table name = .ok pc := by
   intro name pc h
   have htable := eq_of_sameList _ _ written
-  have hentries := eq_of_sameList _ _ numbered
-  subst built hentries htable
+  subst built htable
   have mixed : ∀ e ∈ names.map entry, e.1 = mix e.2.1 := by
     intro e he
     obtain ⟨p, _, rfl⟩ := List.mem_map.mp he
