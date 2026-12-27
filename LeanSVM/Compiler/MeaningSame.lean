@@ -2665,6 +2665,7 @@ macro_rules
                  | with_reducible exact NeverErr0.fail (by decide)
                  | with_reducible exact NeverErr0.fail (by assumption)
                  | with_reducible exact neverErr0_sysSetReturnData _ _
+                 | with_reducible exact neverErr0_sysSha256 _ _ _
                  | with_reducible exact neverErr0_sysGetClock _
                  | with_reducible exact neverErr0_sysGetRent _
                  | with_reducible exact neverErr0_sysCreateProgramAddress _ _ _ _

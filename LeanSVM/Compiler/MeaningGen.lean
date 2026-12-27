@@ -682,6 +682,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let xs ← [a, b, c, d, e].mapM (word env)
     endsWith ".erased" s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))}"
       s!"{lib}node_log {argList (xs.map (·.2))}"
+  | .letBind v (.externCall "sol_log_64_" [.var a, .var b, .var c, .var d, .var e])
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.cases s ((0, [x, y], k) :: _) none)) => do
+    unless v' == v && s == v do fail "a log in another shape"
+    let xs ← [a, b, c, d, e].mapM (word env)
+    let env' := (y, local' .erased) :: (x, local' .erased) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
+    pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))} >>= fun _u{x} =>\n{t}",
+      (s!"refine {lib}node_logThen {argList (xs.map (·.2))} (fun _ => ?_)") :: q)
   | .letBind v (.externCall "sol_set_return_data" [.var a, .var b])
       (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
     unless v' == v && r == v do fail "return data set before the end"
@@ -699,7 +707,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind v (.externCall sym args@(_ :: _ :: _))
       (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
     let some (act, name) := [("sol_create_program_address", "sysCreateProgramAddress", "createAddress"),
-      ("sol_try_find_program_address", "sysTryFindProgramAddress", "findAddress")].lookup sym
+      ("sol_try_find_program_address", "sysTryFindProgramAddress", "findAddress"),
+      ("sol_sha256", "sysSha256", "sha256")].lookup sym
       | fail s!"the syscall {sym}"
     unless v' == v && r == v && s == v do fail s!"{sym} in another shape"
     let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
@@ -708,7 +717,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
     let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
     pure (s!"{svm}{act} {" ".intercalate (xs.map (·.1))} >>= fun x{x} =>\n{t}",
-      (s!"refine {lib}node_answer (by decide) _root_.rfl " ++
+      (s!"refine {lib}node_answer _root_.rfl " ++
         s!"({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
         s!"({lib}{name}_call {" ".intercalate (List.replicate xs.length "_")}) {argList (xs.map (·.2))} (fun x{x} _ => ?_)") :: q)
   | .letBind v (.externCall sym [.var p])
@@ -720,7 +729,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
     let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
     pure (s!"{svm}{act} {tp} >>= fun x{x} =>\n{t}",
-      (s!"refine {lib}node_sysvar (by decide) {lib}{name}_refusal {lib}{name}_call {argList [pp]} " ++
+      (s!"refine {lib}node_sysvar {lib}{name}_refusal {lib}{name}_call {argList [pp]} " ++
         s!"(fun x{x} _ => ?_)") :: q)
   | .letBind v (.app fn args) rest@(.cases s alts@((0, [x, y], b) :: _) none) => do
     unless s == v do return (← appStep parent path env v fn args rest)
