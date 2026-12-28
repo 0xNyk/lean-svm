@@ -652,8 +652,8 @@ theorem numberOnce : eighthsPaths = fun k m p => (do
   funext k m p
   svm_same [eighthsPaths, eighthsAgain, storeEighths] [] []
 
--- Two statements: the first attempt of `svm_same` compares the plain form only, and with it both are proved. With what
--- each jump knows it is one.
+-- Two statements: the first attempt of `svm_same` compares the plain form only, and with it both are proved. The second
+-- attempt, which writes by what each jump knows, would make one of them. Core's `Takeover` is what checks that rule.
 
 /-! One side goes on and the other has refused, and no input gets there. The compiled code passed the check as
 `a ≠ x → s ≤ h - x`, the source refused it with 40 for `x`: only `u ≤ v → x = 40` brings the two together. -/

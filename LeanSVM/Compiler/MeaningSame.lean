@@ -380,6 +380,8 @@ structure Env where
   tests : IO.Ref (Std.HashMap (Name × Array (Option Bool)) (Array Nat))
   /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
   allJoins : Bool
+  /-- The count of heartbeats at which the attempt with all joins gives up. -/
+  deadline : Nat
 
 /-- A condition that was matched, whether it holds, and the proof of `c = True` or `c = False`. -/
 structure Fact where
@@ -3123,9 +3125,21 @@ def asPassed (jumps : Array Jump) (args : Array (Array Expr)) (rs : Array Simp.R
   (rs.zip (jumps.zip named)).mapM fun (r, j, own) => j.goal.withContext do
     r.mkEqTrans (← replaceBy (own.filter fun (y, x, _) => agreed.any fun (y', x', _) => y' == y && x' == x) r.expr)
 
+/-- What the attempt with all joins may use for a whole function, in heartbeats, so that it is the same everywhere.
+About three times the 582 million that Core's `askF` takes, the long function that needs all joins (lean-svm#173). -/
+def firstBudget : Nat := 1750000000
+
+/-- Ends the attempt with all joins when it has used up its budget. A long function can take hours with them and then
+fail at its end. -/
+def checkBudget : SameM Unit := do
+  let env ← read
+  if env.allJoins && env.deadline < (← IO.getNumHeartbeats) then
+    throwError "svm_same: the attempt with all joins has used up its budget"
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
+  checkBudget
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
   let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
     let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
@@ -3382,6 +3396,7 @@ elab_rules : tactic
         Same.change g { expr := l } r'
       Same.withRoom <| Same.walk g
       repeat
+        Same.checkBudget
         if let some (n, g) := (← get).opened.back? then
           modify fun s => { s with opened := s.opened.pop }
           prove n g
@@ -3418,8 +3433,9 @@ elab_rules : tactic
           used.assign (← mkAuxTheorem (← used.getType) proof)
     replaceMainGoal []
     let tests ← IO.mkRef {}
-    let known (allJoins : Bool) : Same.Env := {
+    let known (allJoins : Bool) (deadline : Nat) : Same.Env := {
       allJoins
+      deadline
       tests
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
@@ -3431,7 +3447,8 @@ elab_rules : tactic
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
     let attempt (allJoins : Bool) : TacticM Unit := withCurrHeartbeats do
       tests.set {}
-      discard <| (named.run (known allJoins)).run {}
+      let deadline := (← IO.getNumHeartbeats) + Same.firstBudget
+      discard <| (named.run (known allJoins deadline)).run {}
     -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
     -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. Then all of the
     -- function is done once more without them. The kernel checks each theorem at once, so that a refusal of its
