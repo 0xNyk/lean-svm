@@ -1023,6 +1023,27 @@ def constantWords : MetaM (Array (Expr × Expr × Expr)) := do
     guard (f.holds && x.isFVar && v.isAppOf ``OfNat.ofNat)
     return (x, v, mkApp2 (mkConst ``of_eq_true) f.cond f.proof)
 
+/-- The first `if x = k then x else y` in `e`, and the lemma that writes `k` in it. -/
+def namedInIf? (e : Expr) : Option (Expr × Expr) := do
+  let i ← e.find? fun i => i.isAppOfArity ``ite 5 && !i.hasLooseBVars &&
+    ((i.getArg! 1).eq?.any fun (t, x, k) => (t.isConstOf ``UInt64 || t.isConstOf ``UInt8) && x != k &&
+      i.getArg! 3 == x)
+  let (t, x, k) ← (i.getArg! 1).eq?
+  let lemmaName := if t.isConstOf ``UInt64 then ``written64 else ``written8
+  return (i, mkApp3 (mkConst lemmaName) x (i.getArg! 4) k)
+
+/-- `c` with `k` written in every `if x = k then x else y`, and the proof of the equation with `c`. -/
+partial def writeNamed (c : Expr) (proof : Expr) (fuel := 64) : MetaM (Expr × Expr) := do
+  let some (i, eq) := namedInIf? c | return (c, proof)
+  let some (_, _, to) := (← inferType eq).eq? | return (c, proof)
+  -- Only this very term is replaced. To find the terms that are equal by definition, Lean compares it with every
+  -- other `if` of `c`, and can unfold the numbers of their conditions until it has no more depth.
+  let hole : Expr := .fvar ⟨`writeNamed⟩
+  let body := (c.replace fun t => if t == i then some hole else none).abstract #[hole]
+  if fuel == 0 || !body.hasLooseBVars then return (c, proof)
+  let step ← mkCongrArg (.lam `x (← inferType i) body .default) eq
+  writeNamed (body.instantiate1 to) (← mkEqTrans proof step) (fuel - 1)
+
 /-- What the hypotheses about named values allow to replace, by what, and the proof that both are the same. -/
 def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
   let mut out := #[]
@@ -1045,6 +1066,10 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
           -- A value that is a variable or a number itself stands for `x`, and not the other way round.
           if r.expr.isFVar || r.expr.isAppOf ``OfNat.ofNat then out := out.push (x, r.expr, ← mkEqSymm h)
           else out := out.push (r.expr, x, h)
+        -- A source that has computed a value again writes the number where the definition has the word.
+        let (w, eq) ← writeNamed v (← mkEqRefl v)
+        if w != v && !w.isFVar && !w.isAppOf ``OfNat.ofNat then
+          out := out.push (w, x, ← mkEqTrans (← mkEqSymm eq) d.toExpr)
   return out ++ (← constantWords)
 
 /-- Replaces in `e` by these equations, one after the other. -/
@@ -1203,27 +1228,6 @@ def scalarFunction (env : Environment) (n : Name) : Bool :=
   !library && match env.find? n with
     | some (.defnInfo d) => d.type.isForall && scalar d.type
     | _ => false
-
-/-- The first `if x = k then x else y` in `e`, and the lemma that writes `k` in it. -/
-def namedInIf? (e : Expr) : Option (Expr × Expr) := do
-  let i ← e.find? fun i => i.isAppOfArity ``ite 5 && !i.hasLooseBVars &&
-    ((i.getArg! 1).eq?.any fun (t, x, k) => (t.isConstOf ``UInt64 || t.isConstOf ``UInt8) && x != k &&
-      i.getArg! 3 == x)
-  let (t, x, k) ← (i.getArg! 1).eq?
-  let lemmaName := if t.isConstOf ``UInt64 then ``written64 else ``written8
-  return (i, mkApp3 (mkConst lemmaName) x (i.getArg! 4) k)
-
-/-- `c` with `k` written in every `if x = k then x else y`, and the proof of the equation with `c`. -/
-partial def writeNamed (c : Expr) (proof : Expr) (fuel := 64) : MetaM (Expr × Expr) := do
-  let some (i, eq) := namedInIf? c | return (c, proof)
-  let some (_, _, to) := (← inferType eq).eq? | return (c, proof)
-  -- Only this very term is replaced. To find the terms that are equal by definition, Lean compares it with every
-  -- other `if` of `c`, and can unfold the numbers of their conditions until it has no more depth.
-  let hole : Expr := .fvar ⟨`writeNamed⟩
-  let body := (c.replace fun t => if t == i then some hole else none).abstract #[hole]
-  if fuel == 0 || !body.hasLooseBVars then return (c, proof)
-  let step ← mkCongrArg (.lam `x (← inferType i) body .default) eq
-  writeNamed (body.instantiate1 to) (← mkEqTrans proof step) (fuel - 1)
 
 /-- `f` with the program's functions unfolded and what the conditions name written. One fact can name a call where
 another has what the function does, and a word where another has what the condition says that it is. -/
