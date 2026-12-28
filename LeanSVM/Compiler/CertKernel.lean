@@ -194,6 +194,10 @@ def everyImport : List String :=
     than are compiled at a time, so that one dear module does not hold back the rest. -/
 private def sideModules : Nat := 32
 
+/-- The most lowering chunks in one module, whatever the number of jobs: the kernel's memory grows much faster
+than the number of theorems that one process checks. -/
+private def chunksPerModule : Nat := 100
+
 /-- Texts joined into modules: each takes those that follow it until it is `size` bytes long. -/
 private def pack (size : Nat) (texts : List String) : List String :=
   let (done, last) := texts.foldl (init := (([] : List String), "")) fun (done, last) t =>
@@ -257,7 +261,8 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
 private def splitDataAbove : Nat := 40000000
 
 /-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
-    lowering chunks, these go into `jobs` modules of their own, and the other theorems that need the base only into
+    lowering chunks, these go into `jobs` modules of their own (more for a large program,
+    `chunksPerModule`), and the other theorems that need the base only into
     up to `sideModules` more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
@@ -297,7 +302,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let imports := proofImports ++ (if calls then callImports else "")
   let tail (text : String) := rest ++
     dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
-  let count := min jobs parts.chunks.length
+  let count := max (min jobs parts.chunks.length) ((parts.chunks.length + chunksPerModule - 1) / chunksPerModule)
   if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail meaning.whole }
     return { beside := [], final := imports ++ whole.whole }
