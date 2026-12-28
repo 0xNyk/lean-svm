@@ -16,6 +16,7 @@
 #   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
 #      offsets 0 and 32 in the entry function and in a helper.
+#   6. The joins of the parts of a check over a function's blocks take a list of 1000 (`cert-join-test.lean`).
 set -euo pipefail
 
 lake build lean-svm \
@@ -29,6 +30,10 @@ bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
 rm -rf "$work"
 mkdir -p "$work"
+
+# The generator's joins over the blocks of a function, on a list longer than any program below has.
+lake env lean --run scripts/cert-join-test.lean > "$work/join.lean"
+lake env lean "$work/join.lean"
 
 mod=LeanSVM.Svm.RealBytesChainProg
 entry=$mod.helperCertFixtureEntry

@@ -534,6 +534,23 @@ private partial def joinRanges (lemmaName : String) (name : Nat → String) (par
     let (b, _, n) := joinRanges lemmaName name parts mid hi
     (s!"({lemmaName} {start} {m} {n}\n    {a}\n    {b})", start, m + n)
 
+/-- The proofs of a list check over `ranges` and over the rest of the list, as one, by the `add` and `step`
+lemmas of `CertChunk`. -/
+def renderJoined (add step : String) (ranges : Array (Nat × Nat)) (part : Nat → String) (rest : String) :
+    String :=
+  let ch := "_root_.LeanSVM.Compiler.CertChunk."
+  if ranges.isEmpty then rest else
+    let (proof, start, len) := joinRanges (ch ++ add) part ranges 0 ranges.size
+    s!"({ch}{step} {start} {len}\n    {proof}\n    {rest})"
+
+/-- The theorem that writes out `list.filterMap self`, from its parts. The kernel compares the parts with the
+written list: the elaborator would recurse once per element (`scripts/cert-join-test.lean`). -/
+def renderFilterMapAll (theoremName list self : String) (value : List Nat) (ranges : Array (Nat × Nat))
+    (part : Nat → String) (rest : String) : String :=
+  s!"theorem {theoremName} : {list}.filterMap {self} = {reprStr value} :=\n  " ++
+  "_root_.Eq.trans " ++
+  renderJoined "filterMap_take_add" "filterMap_drop_step" ranges part rest ++ " (by kernel_rfl)\n"
+
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
 private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
     (certV : SpillReachability.SpillProgCert) (p : Program) (fc : SpillReachability.SpillFuncCert) (f : Func) :
@@ -585,12 +602,7 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
     (if g.2.2 then s!"  {ch}all_take_one {g.1} (by decide +kernel) {name}Check_{u}_{g.1}_Block\n"
      else "  by decide +kernel\n")
   let longs := "".intercalate (groups.filterMap fun g => if g.2.2 then some (longText g.1) else none)
-  -- The ranges of all groups and the rest of the list, as one range list.
-  let joined (add step : String) (part : Nat → String) (rest : String) : String :=
-    if groups.isEmpty then rest else
-      let ranges := (groups.map fun g => (g.1, g.2.1)).toArray
-      let (proof, start, len) := joinRanges (ch ++ add) part ranges 0 ranges.size
-      s!"({ch}{step} {start} {len}\n    {proof}\n    {rest})"
+  let ranges := (groups.map fun g => (g.1, g.2.1)).toArray
   -- The clean blocks: one decision, or with a long block a group at a time.
   let cleanThm : String :=
     if !anyLong then
@@ -605,17 +617,15 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
           s!"by\n  rw [{ch}filterMap_take_one {g.1} (by decide +kernel), {name}Clean_{u}_{g.1}_Self]\n  kernel_rfl\n"
         else "by decide +kernel\n"))
       let last := blocks.length
-      let selfAll := reprStr (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
+      let selfAll := (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
       parts ++
       s!"theorem {name}SelfRest_{u} : ({fName}.blocks.toList.drop {last}).filterMap {self} = [] := by decide +kernel\n" ++
-      -- The kernel compares the parts with the written list: the elaborator would recurse once per block.
-      s!"theorem {name}SelfAll_{u} : {fName}.blocks.toList.filterMap {self} = {selfAll} :=\n  " ++
-      "_root_.Eq.trans " ++
-      joined "filterMap_take_add" "filterMap_drop_step" (s!"{name}Selves_{u}_" ++ toString ·)
-        s!"{name}SelfRest_{u}" ++ " (by kernel_rfl)\n" ++
+      renderFilterMapAll s!"{name}SelfAll_{u}" s!"{fName}.blocks.toList" self selfAll ranges
+        (s!"{name}Selves_{u}_" ++ toString ·) s!"{name}SelfRest_{u}" ++
       s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean :=\n" ++
       s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
-  let allText := joined "all_take_add" "all_drop_step" (s!"{name}Blocks_{u}_" ++ toString ·) s!"{name}Rest_{u}"
+  let allText := renderJoined "all_take_add" "all_drop_step" ranges (s!"{name}Blocks_{u}_" ++ toString ·)
+    s!"{name}Rest_{u}"
   -- The data's checks and the long blocks are one unit, and every other group of blocks is one of its own.
   { data :=
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
