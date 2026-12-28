@@ -417,4 +417,24 @@ run_elab do
     let expected := (← body ``namedAndSumWritten).beta xs
     unless written == expected do throwError "not written: {written}"
 
+/-- A saturating step as a definition reads, with the word where it is the largest one. -/
+def stepNamed (x : UInt64) : UInt64 := if x = 18446744073709551615 then x else x + 1
+
+/-- The same step as a source writes it, with the number. -/
+def stepWritten (x : UInt64) : UInt64 := if x = 18446744073709551615 then 18446744073709551615 else x + 1
+
+-- A value that is named is also found where the number is written for the word.
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => do
+  Lean.Meta.withLocalDeclD `y word fun y => do
+    let body (n : Lean.Name) : Lean.MetaM Lean.Expr := do
+      let some v := (← Lean.getConstInfo n).value? | throwError "no value: {n}"
+      pure (v.beta #[x])
+    let named ← Lean.Meta.mkEq (← body ``stepNamed) y
+    Lean.Meta.withLocalDeclD LeanSVM.Compiler.Meaning.Same.valueName named fun _ => do
+      let found ← LeanSVM.Compiler.Meaning.Same.foldValues (← body ``stepWritten)
+      Lean.Meta.check (← found.getProof)
+      unless found.expr == y do throwError "not found: {found.expr}"
+
 end LeanSVM.Verify.MeaningJoinTest
