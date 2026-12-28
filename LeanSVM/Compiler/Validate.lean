@@ -29,6 +29,7 @@ import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.RegAlloc
 import LeanSVM.Compiler.CodeGen
 import LeanSVM.Compiler.NatTrie
+import LeanSVM.Compiler.SameArr
 import Std.Data.HashMap
 import Std.Data.HashSet
 

@@ -770,7 +770,7 @@ def checkMaskEdges (f : Func) (c : ForwardMaskCert) (standing : Nat) (endFacts :
 
 def checkMaskBlock (f : Func) (c : ForwardMaskCert) (b b' : Block) : Bool :=
   (b.id == b'.id) &&
-  (b.params == b'.params) &&
+  sameArr b.params b'.params &&
   match c.blocks.get b.id with
     | none => true
     | some e =>
@@ -3058,7 +3058,7 @@ theorem checkForwardMaskStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
     intro p hp
     have h := hBlks p hp
     unfold checkMaskBlock at h
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    simp only [Bool.and_eq_true, beq_iff_eq, sameArr_iff] at h
     exact h.1
   have hIds : ∀ p ∈ f.blocks.toList.zip f'.blocks.toList, p.1.id = p.2.id := fun p hp => (hPair p hp).1
   have hSim : ∀ (P : Program) (fuel : Nat) (bid : BlockId) (st : IRState) (env : σ),

@@ -1635,7 +1635,7 @@ def isSharedRetBlock (b : Block) : Bool :=
 /-- Check a single terminal target pair `(t, a) ↦ (t', a')` after forwarding resolution. -/
 def checkCfgTarget (get1 get2 : BlockId → Option Block) (dead : VReg → Bool)
     (t : BlockId) (a : Array VReg) (t' : BlockId) (a' : Array VReg) : Bool :=
-  if t == t' && a == a' && (get1 t).isSome && (get2 t').isSome &&
+  if t == t' && sameArr a a' && (get1 t).isSome && (get2 t').isSome &&
      a.toList.all (fun u => !dead u) then
     true
   else
@@ -1664,7 +1664,7 @@ def checkFwdChain (get1 get2 : BlockId → Option Block) (dead : VReg → Bool) 
         match bk.term with
         | .jmp nxt nArgs =>
           bk.stmts.isEmpty &&
-          decide (nArgs = bk.params) &&
+          sameArr nArgs bk.params &&
           listNoDup bk.params.toList &&
           (a.size == bk.params.size) &&
           bk.params.toList.all (dead ·) &&
@@ -1710,8 +1710,8 @@ def checkCfgCleanupStepWith (get1 get2 : BlockId → Option Block) (dead : VReg 
   f'.blocks.toList.all fun b' =>
     match get1 b'.id with
     | some b =>
-      (b.params == b'.params) &&
-      decide (b.stmts = b'.stmts) &&
+      sameArr b.params b'.params &&
+      decide (b.stmts.toList = b'.stmts.toList) &&
       b'.stmts.toList.all (fun s => s.usedRegs.toList.all (fun u => !dead u)) &&
       checkCfgTerm get1 get2 dead b.term b'.term
     | none =>
@@ -1842,7 +1842,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
     have hb2Id : b2.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf2)
     have hP := hBlks' b2 hb2Mem
     rw [hb2Id, hf1] at hP
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true, Bool.not_eq_true'] at hP
+    simp only [sameArr_iff, Array.toList_inj, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, Bool.not_eq_true'] at hP
     refine ⟨hP.1.1.1, hP.1.1.2, fun s hs u hu => fun hmem => ?_, hP.2⟩
     have := List.contains_iff_mem.mpr hmem
     rw [hP.1.2 s hs u hu] at this; cases this
@@ -1876,7 +1876,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       unfold checkFwdChain checkCfgTarget at hCh
       split at hCh
       · rename_i hSame
-        simp only [Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists, List.all_eq_true, Bool.not_eq_true'] at hSame
+        simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists, List.all_eq_true, Bool.not_eq_true'] at hSame
         rcases hSame with ⟨⟨⟨⟨rfl, rfl⟩, ⟨b1, hf1⟩⟩, ⟨b2, hf2⟩⟩, hANotDead⟩
         rw [hf1] at hRun; dsimp only at hRun
         split at hRun
@@ -1974,7 +1974,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           | retTagWord _ _ => rw [hTm] at hCh; cases hCh
           | jmp nxt nArgs =>
             rw [hTm] at hCh
-            simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at hCh
+            simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCh
             rcases hCh with ⟨⟨⟨⟨⟨hStE, hNArgs⟩, hND⟩, hASz⟩, hBkDead⟩, hNext⟩
             simp only [hASz, beq_self_eq_true, ↓reduceIte] at hRun
             cases k with
@@ -2045,7 +2045,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       unfold checkFwdChain checkCfgTarget at hCh
       split at hCh
       · rename_i hSame
-        simp only [Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists, List.all_eq_true, Bool.not_eq_true'] at hSame
+        simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists, List.all_eq_true, Bool.not_eq_true'] at hSame
         rcases hSame with ⟨⟨⟨⟨rfl, rfl⟩, ⟨b1, hf1⟩⟩, ⟨b2, hf2⟩⟩, hANotDead⟩
         rw [hf2] at hRun; dsimp only at hRun
         split at hRun
@@ -2144,7 +2144,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           | retTagWord _ _ => rw [hTm] at hCh; cases hCh
           | jmp nxt nArgs =>
             rw [hTm] at hCh
-            simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at hCh
+            simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCh
             rcases hCh with ⟨⟨⟨⟨⟨hStE, hNArgs⟩, hND⟩, hASz⟩, hBkDead⟩, hNext⟩
             let st1' := bindParallelVals st1 (bk.params.toList.zip vs)
             have hDeadP : ∀ p ∈ bk.params.toList, p ∈ dead := fun p hp => List.contains_iff_mem.mp (hBkDead p hp)
@@ -2510,7 +2510,7 @@ def isDispatchBlock (b : Block) : Option (VReg × CmpOp × Int32 × BlockId × B
     constant-threaded through a verified dispatch block. -/
 def checkJtEdge (get : BlockId → Option Block) (endCs : List (VReg × UInt64)) (dParams : List VReg)
     (t1 : BlockId) (a1 : Array VReg) (t2 : BlockId) (a2 : Array VReg) : Bool :=
-  if t1 == t2 && a1 == a2 then true
+  if t1 == t2 && sameArr a1 a2 then true
   else
     match a1.toList, a2.toList, get t1 with
     | [arg], [], some tb =>
@@ -2572,11 +2572,11 @@ def checkJumpThreadStepWith (get : BlockId → Option Block)
   (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
     let endCs := stepConstsStmts (facts b.id) b.stmts.toList
     (b.id == b'.id) &&
-    (b.params == b'.params) &&
-    decide (b.stmts = b'.stmts) &&
+    sameArr b.params b'.params &&
+    decide (b.stmts.toList = b'.stmts.toList) &&
     -- Every used reg in `b.stmts` and `b.term` is outside `dParams` unless it is in `b.params`
-    b.stmts.toList.all (fun s => s.usedRegs.toList.all fun u => !dParams.contains u || b.params.contains u) &&
-    b.term.usedRegs.toList.all (fun u => !dParams.contains u || b.params.contains u) &&
+    b.stmts.toList.all (fun s => s.usedRegs.toList.all fun u => !dParams.contains u || b.params.toList.contains u) &&
+    b.term.usedRegs.toList.all (fun u => !dParams.contains u || b.params.toList.contains u) &&
     -- Constant invariant is inductive on all edges of `b.term`
     b.term.edges.all (fun (tgt, args) =>
       match get tgt with
@@ -2927,10 +2927,10 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
   have hIds : ∀ p ∈ f.blocks.toList.zip f'.blocks.toList, p.1.id = p.2.id := fun p hp =>
     (hBlks p hp).1.1.1.1.1.1
   let deadFor (b : Block) : List VReg := dParams.filter (fun u => !b.params.contains u)
-  have hNotDeadFor : ∀ (b : Block) (u : VReg), (!dParams.contains u || b.params.contains u) = true → u ∉ deadFor b := by
+  have hNotDeadFor : ∀ (b : Block) (u : VReg), (!dParams.contains u || b.params.toList.contains u) = true → u ∉ deadFor b := by
     intro b u h hm
     have ⟨hInD, hNotP⟩ := List.mem_filter.mp hm
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [Bool.or_eq_true, Bool.not_eq_true', Array.contains_toList] at h
     rcases h with hND | hP
     · have := List.contains_iff_mem.mpr hInD; rw [hND] at this; cases this
     · rw [hP] at hNotP; cases hNotP
@@ -2988,7 +2988,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
     have hP := hBlks (b1, b2) hMem
     dsimp only at hP
     rw [hId1] at hP
-    simp only [decide_eq_true_eq] at hP
+    simp only [decide_eq_true_eq, sameArr_iff, Array.toList_inj] at hP
     rcases hP with ⟨⟨⟨⟨⟨⟨_, hBP⟩, hBS⟩, hSU⟩, hTU⟩, hCE⟩, hJT⟩
     refine ⟨hBP, hBS, fun s hs u hu => hNotDeadFor b1 u (hSU s hs u hu),
             fun u hu => hNotDeadFor b1 u (hTU u hu), fun tgt args hE => ?_, hJT⟩
@@ -3026,7 +3026,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
     unfold checkJtEdge at hJE
     split at hJE
     · rename_i hSame
-      simp only [Bool.and_eq_true, beq_iff_eq] at hSame
+      simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq] at hSame
       rcases hSame with ⟨rfl, rfl⟩
       rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds t1 with
         ⟨hn1, _⟩ | ⟨tb1, tb2, hTMem, htf1, htf2⟩
@@ -3195,7 +3195,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
     unfold checkJtEdge at hJE
     split at hJE
     · rename_i hSame
-      simp only [Bool.and_eq_true, beq_iff_eq] at hSame
+      simp only [sameArr_iff, Bool.and_eq_true, beq_iff_eq] at hSame
       rcases hSame with ⟨rfl, rfl⟩
       rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds t1 with
         ⟨_, hn2⟩ | ⟨tb1, tb2, hTMem, htf1, htf2⟩
