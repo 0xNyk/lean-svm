@@ -2960,6 +2960,30 @@ def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (A
   return some (← (jumps.zip (rs.zip equations)).mapM fun (j, r, own) => j.goal.withContext do
     r.mkEqTrans (← replaceBy own r.expr))
 
+/-- `rs`, the sources of the jumps, with the word that all of them pass where the source has a name for it that only
+what each of them knows makes the same: `x` for `y` where `(if a = 0 then x else if a ≤ b then z else x) = y` and no
+jump takes the middle. The statement about all of them would not say that `y` is `x`. -/
+def asPassed (jumps : Array Jump) (args : Array (Array Expr)) (rs : Array Simp.Result) :
+    SameM (Array Simp.Result) := do
+  let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
+  let common (x : FVarId) : Bool := ctxs.all (·.contains x)
+  let isPassed (x : Expr) : Bool := args.any (·.contains x)
+  let words := (args[0]?.getD #[]).filter fun x => x.isFVar && common x.fvarId! && args.all (·.contains x)
+  let named ← (jumps.zip rs).mapM fun (j, r) => j.goal.withContext do
+    let hasName ← (← getLCtx).anyM fun d => do
+      unless d.userName.eraseMacroScopes == valueName do return false
+      let some (_, _, x) := (← instantiateMVars d.type).eq? | return false
+      return x.isFVar && !isPassed x && r.expr.containsFVar x.fvarId!
+    unless hasName do return #[]
+    let (plain, _) ← namedValues common j.known
+    words.filterMapM fun x => do
+      let y ← replaceBy plain x
+      if y.expr == x || isPassed y.expr then return none
+      return some (y.expr, x, ← mkEqSymm (← y.getProof))
+  let agreed := (named[0]?.getD #[]).filter fun (y, x, _) => named.all (·.any fun (y', x', _) => y' == y && x' == x)
+  (rs.zip (jumps.zip named)).mapM fun (r, j, own) => j.goal.withContext do
+    r.mkEqTrans (← replaceBy (own.filter fun (y, x, _) => agreed.any fun (y', x', _) => y' == y && x' == x) r.expr)
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2993,6 +3017,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let joinedAs? (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
     let some rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j)) | return none
     let args ← jumps.mapM fun j => j.goal.withContext j.args
+    let some rs ← attempt? (some <$> asPassed jumps args rs) | return none
     let passed := (Array.range (args[0]?.getD #[]).size).map fun k => args.map (·[k]!)
     let all := (withZeros passed (rs.map (·.expr))).run' {}
     unless ← alike jumps all do return none

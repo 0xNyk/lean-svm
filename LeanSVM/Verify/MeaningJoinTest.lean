@@ -659,4 +659,36 @@ theorem priceKept : pricePaths = fun f p => (do
 
 run_meta oneStatement ``priceKept ``usePrice
 
+/-- Stores a rate, and the account it is for if there is one. -/
+def storeRate (x k : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 8 x
+  if k = 0 then pure () else storeU64 p 16 k
+
+/-- The rate `y` is checked. Then `a` is tested once more, and where the rate is `x` the block passes that. -/
+def useRate (y a b x z m k : UInt64) (p : Ptr) : SolanaM Unit :=
+  if y ≤ m then do
+    storeU64 p 0 y
+    if a = 0 then storeRate x k p else if a ≤ b then storeU64 p 8 z else storeRate x k p
+  else SolanaM.fail 5
+
+def ratePaths (a b x z m k : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a = 0 then storeU64 p 24 1 >>= fun _ => useRate x a b x z m k p
+  else if a ≤ b then storeU64 p 24 2 >>= fun _ => useRate z a b x z m k p
+  else storeU64 p 24 3 >>= fun _ => useRate x a b x z m k p
+
+/-- The source has a name for the rate that was checked. Both jumps to `storeRate` pass `x`, and only what each of them
+knows about `a` makes that the same: the statement about both has `x` in the source, too. -/
+theorem rateNamed (a b x z m k : UInt64) (p : Ptr) : ratePaths a b x z m k p = (do
+    storeU64 p 24 (if a = 0 then 1 else if a ≤ b then 2 else 3)
+    let y ← pure (if a = 0 then x else if a ≤ b then z else x)
+    if y ≤ m then do
+      storeU64 p 0 y
+      storeU64 p 8 y
+      let k ← pure (if a = 0 then k else if a ≤ b then 0 else k)
+      if k = 0 then pure () else storeU64 p 16 k
+    else SolanaM.fail 5) := by
+  svm_same [ratePaths, useRate, storeRate] [] []
+
+run_meta oneStatement ``rateNamed ``storeRate
+
 end LeanSVM.Verify.MeaningJoinTest
