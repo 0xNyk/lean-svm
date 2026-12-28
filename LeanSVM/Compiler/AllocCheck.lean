@@ -53,6 +53,11 @@ def after (need : Array Nat) : List BlockId → Nat
   | [] => 0
   | t :: ts => max (need.getD t 0) (after need ts)
 
+/-- `after` with the need of a block as a function. -/
+def afterWith (need : BlockId → Nat) : List BlockId → Nat
+  | [] => 0
+  | t :: ts => max (need t) (afterWith need ts)
+
 def blockNeed (cert : AllocCert) (need : Array Nat) (b : Block) : Nat :=
   stmtsBytes cert b.stmts.toList + after need (targets b.term)
 
@@ -62,9 +67,55 @@ def stmtOk (p : Program) : Stmt → Bool
   | .callTagWord _ _ lbl _ => (findHelper? p.helpers.toList lbl).isSome
   | _ => true
 
+/- The kernel reads `need[b]` by walking the array as a list, for every block and every successor of it: for a
+large function that was most of the time and memory of the check. It looks a block up in a table by its number. -/
+
+def needTable (need : Array Nat) : OptimizeProofs.NatTrie Nat :=
+  need.toList.zipIdx.foldr (fun p t => t.insert p.1 (p.2 + 1) p.2) .leaf
+
 def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : Bool :=
+  let table := needTable need
+  let at_ : BlockId → Nat := fun b => (table.get b).getD 0
   f.blocks.toList.all fun b =>
-    b.stmts.toList.all (stmtOk p) && decide (blockNeed cert need b ≤ need.getD b.id 0)
+    b.stmts.toList.all (stmtOk p) &&
+      decide (stmtsBytes cert b.stmts.toList + afterWith at_ (targets b.term) ≤ at_ b.id)
+
+private theorem get_zipIdx (l : List Nat) (k i : Nat) :
+    ((l.zipIdx k).foldr (fun p t => t.insert p.1 (p.2 + 1) p.2) OptimizeProofs.NatTrie.leaf).get i =
+      if k ≤ i then l[i - k]? else none := by
+  induction l generalizing k with
+  | nil =>
+    simp only [List.zipIdx_nil, List.foldr_nil, List.getElem?_nil, ite_self]
+    rfl
+  | cons x xs ih =>
+    rw [List.zipIdx_cons, List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), ih]
+    by_cases h : i = k
+    · subst h
+      simp
+    · rw [ite_eq_right h]
+      by_cases hk : k ≤ i
+      · have : i - k = (i - (k + 1)) + 1 := by omega
+        rw [ite_eq_left hk, ite_eq_left (show k + 1 ≤ i by omega), this, List.getElem?_cons_succ]
+      · rw [ite_eq_right hk, ite_eq_right (by omega)]
+
+theorem needTable_get (need : Array Nat) (i : Nat) : ((needTable need).get i).getD 0 = need.getD i 0 := by
+  unfold needTable
+  rw [get_zipIdx, ite_eq_left (Nat.zero_le _), Nat.sub_zero, Array.getElem?_toList, Array.getD_eq_getD_getElem?]
+
+/-- The check as its parts read it. -/
+theorem checkFunc_eq (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) :
+    checkFunc p cert need f = f.blocks.toList.all fun b =>
+      b.stmts.toList.all (stmtOk p) && decide (blockNeed cert need b ≤ need.getD b.id 0) := by
+
+  have after_ : ∀ ts, afterWith (fun b => need.getD b 0) ts = after need ts := by
+    intro ts
+    induction ts with
+    | nil => rfl
+    | cons t ts ih => simp only [afterWith, after, ih]
+  unfold checkFunc
+  simp only [after_, needTable_get, blockNeed]
+  rfl
+
 
 /-- The frames of calls of depth up to `maxDepth` end here. -/
 def frameTop (maxDepth : Nat) : Nat := 0x200000000 + 4096 * (maxDepth + 1)
