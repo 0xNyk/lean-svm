@@ -3129,6 +3129,25 @@ def asPassed (jumps : Array Jump) (args : Array (Array Expr)) (rs : Array Simp.R
 About three times the 582 million that Core's `askF` takes, the long function that needs all joins (lean-svm#173). -/
 def firstBudget : Nat := 1750000000
 
+/-- Whether the kernel has taken every theorem of this module that the proof of `g` uses. It checks them beside the
+elaboration, and in place of one that it refuses it has an axiom. -/
+def kernelAccepts (g : MVarId) : MetaM Bool := do
+  let env ← getEnv
+  -- This waits for the checks.
+  let checked := env.toKernelEnv
+  let mut todo := (← instantiateMVars (.mvar g)).getUsedConstants
+  let mut seen : NameSet := {}
+  repeat
+    let some c := todo.back? | break
+    todo := todo.pop
+    if seen.contains c || (env.getModuleIdxFor? c).isSome then continue
+    seen := seen.insert c
+    match checked.find? c with
+    | some (.thmInfo t) => todo := todo ++ t.value.getUsedConstants
+    | some (.axiomInfo _) | none => return false
+    | some _ => pure ()
+  return true
+
 /-- Ends the attempt with all joins when it has used up its budget. A long function can take hours with them and then
 fail at its end. -/
 def checkBudget : SameM Unit := do
@@ -3451,11 +3470,12 @@ elab_rules : tactic
       discard <| (named.run (known allJoins deadline)).run {}
     -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
     -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. Then all of the
-    -- function is done once more without them. The kernel checks each theorem at once, so that a refusal of its
-    -- counts here too.
-    withOptions (Elab.async.set · false) do
-      let before ← Tactic.saveState
-      tryCatchRuntimeEx (attempt true) fun e => do
+    -- function is done once more without them. What is taken back includes what the kernel has said.
+    let before ← Tactic.saveState
+    tryCatchRuntimeEx (do
+        attempt true
+        unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof")
+      fun e => do
         before.restore
         trace[svm.same] "once more with the plain joins only, after: {e.toMessageData}"
         attempt false
