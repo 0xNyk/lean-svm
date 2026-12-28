@@ -1651,9 +1651,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
      ("lowerKinds", "LowerABIEndToEnd.checkFunctionKinds rawProg"),
      ("lowerRoot", "LowerABIEndToEnd.checkRootBindingABI monoProg monoRodata rawProg lowerCert"),
      ("lowerLinks", "LowerHelperABI.checkNodeLinksABI ⟨monoProg, monoRodata, rawProg, lowerCert⟩"),
-     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n    (_root_.Option.none :: [" ++
-       ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
-         s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
+     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+       "    (_root_.Option.none :: lowerHelperReplays.map (·.label?))")]
   let regText :=
     renderFactPart "reg" res.rawProg rf s!"{rc}RegFactsCert" s!"{rc}useReach" s!"{rc}checkFunc"
       s!"{rc}checkHelperEntry" "reg"
@@ -1760,6 +1759,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
   let replayDefs :=
     regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
+    -- Named, so that the statement of `lowerCoverage` is the type of the field it fills: for a large
+    -- program the elaborator does not finish comparing it with the list of labels written out.
+    "def lowerHelperReplays : _root_.List (_root_.LeanSVM.Compiler.LowerProgramReplay.LowerFunctionReplay lowerCert\n" ++
+    "    (_root_.LeanSVM.Compiler.LowerStackCell.checkCellNode checkedRegFacts.cert checkedNarrowFacts.cert\n" ++
+    "      ⟨monoProg, monoRodata, rawProg, lowerCert⟩)) :=\n" ++
+    "  [" ++ String.intercalate ",\n" helperLowerDefs ++ "]\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "".intercalate (lowerChecks.map fun (name, stmt) =>
       -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
@@ -1769,7 +1774,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
-    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), lowerCoverage⟩\n\n" ++
+    "   lowerHelperReplays, (by kernel_rfl), lowerCoverage⟩\n\n" ++
     optCertText ++
     entryOpt.2 ++ "".intercalate (helperOpt.map (·.2)) ++
     -- The two arrays are equal, so no `Decidable` run: the elaborator does not finish on a large program.
