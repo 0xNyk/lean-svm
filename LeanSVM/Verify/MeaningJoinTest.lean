@@ -443,7 +443,7 @@ def neitherStores (x y z : UInt64) (p : Ptr) : SolanaM Unit :=
   if x = 0 ∨ y = z then (if x = 0 then pure () else if y = z then pure () else
     storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) else pure ()
 
-def neitherFails (x y z : UInt64) (p : Ptr) : SolanaM Unit :=
+def neitherFails (x y z : UInt64) (_p : Ptr) : SolanaM Unit :=
   if x = 0 ∨ y = z then (if x = 0 then pure () else if y = z then pure () else SolanaM.fail 114) else pure ()
 
 example : neitherStores = neitherFails := by
