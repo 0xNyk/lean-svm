@@ -361,7 +361,8 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let needed := (chunkMods ++ sideMods).map (·.1)
   let lateMods := parts.late.map fun (name, needs, text) =>
     own (needed ++ needs.map lateName) (lateName name) (parts.header ++ text ++ "\n" ++ footer)
-  let beside := (stepMods ++ chunkMods ++ sideMods ++ apartMods).map (fun (name, text) => (name, [], text)) ++ lateMods ++
+  let beside := (stepMods ++ chunkMods ++ sideMods ++ apartMods).map (fun (name, text) => (name, [], text)) ++
+    lateMods ++
     (readBackModules modName meaning).map fun (name, needs, body) =>
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++

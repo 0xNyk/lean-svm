@@ -1410,7 +1410,8 @@ structure CertParts where
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side ++ p.apart.map (·.2)) ++ "\n\n" ++
+  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++
+    "\n".intercalate (p.chunks ++ p.side ++ p.apart.map (·.2)) ++ "\n\n" ++
     "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++
     "".intercalate (p.late.map (·.2.2)) ++ p.rest
 
@@ -1874,13 +1875,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let coverageLabels := "[" ++ ",\n     ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
     s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "]"
   let linkParts :=
-    [("links", s!"theorem lowerLinksEntry : _root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
+    [("links", s!"theorem lowerLinksEntry : " ++
+       s!"_root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
        "  decide +kernel\n" ++
-     s!"theorem lowerLinksRodata : _root_.Decidable.decide (_root_.LeanSVM.Compiler.LowerCertificate.RodataBound {linkCtx}.rodata {linkCtx}.target) = true := by\n" ++
+     s!"theorem lowerLinksRodata : _root_.Decidable.decide (_root_.LeanSVM.Compiler.LowerCertificate.RodataBound " ++
+       s!"{linkCtx}.rodata {linkCtx}.target) = true := by\n" ++
        "  decide +kernel\n" ++
-     s!"theorem lowerLinksHelpers : {linkCtx}.cert.helpers.toList.all ({lh}checkHelperBinding {linkCtx}) = true := by\n" ++
+     s!"theorem lowerLinksHelpers : " ++
+       s!"{linkCtx}.cert.helpers.toList.all ({lh}checkHelperBinding {linkCtx}) = true := by\n" ++
        "  decide +kernel\n"),
-     ("coverage", "theorem lowerCoverageLabels : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+     ("coverage", "theorem lowerCoverageLabels : " ++
+       "_root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
        s!"    (_root_.Option.none :: {coverageLabels}) = true := by kernel_rfl\n")]
   let replayDefs :=
     regText.glue ++ narrowText.glue ++ lowerPost ++
