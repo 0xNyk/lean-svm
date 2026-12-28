@@ -162,7 +162,7 @@ def checkBlock (factsAt : BlockId → Facts) (find : BlockId → Option Block) (
   | none => false
 
 /-- `FuncFacts.at` through a table of the blocks' numbers. -/
-def factTable (c : FuncFacts) : NatTrie Facts := c.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
+def factTable (c : FuncFacts) : NatTrie Facts := .ofList (·.1) (·.2) c
 
 /-- Every block of `g` rewrites the block of `f` with its id, and `g`'s blocks jump only to `g`'s blocks. Blocks
     and facts are found by number in tables: walking the lists takes the kernel too long for a large function. -/

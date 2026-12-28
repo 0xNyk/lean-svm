@@ -362,15 +362,7 @@ structure Rel (a a' : IRCursor) : Prop where
     ∀ t ∈ succs B.term, ∃ tb, findBlock? a'.func.blocks.toList t = some tb ∧ (c.at t).le (fend.enter tb.params) = true
 
 theorem factTable_get (c : FuncFacts) (id : BlockId) : ((factTable c).get id).getD {} = c.at id := by
-  have found : (factTable c).get id = (c.find? (·.1 == id)).map (·.2) := by
-    induction c with
-    | nil => rfl
-    | cons p ps ih =>
-      unfold factTable at ih ⊢
-      rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
-      by_cases h : id = p.1
-      · simp [h]
-      · simp [h, beq_false_of_ne (Ne.symm h), ih]
+  have found : (factTable c).get id = (c.find? (·.1 == id)).map (·.2) := OptimizeProofs.NatTrie.get_ofList _ _ _ _
   rw [found]
   rfl
 

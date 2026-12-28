@@ -36,6 +36,46 @@ def insert (x : α) : Nat → Nat → NatTrie α → NatTrie α
     else if k % 2 == 0 then .node h (insert x fuel (k / 2) e) o
     else .node h e (insert x fuel (k / 2) o)
 
+theorem get_insert (x : α) (fuel k : Nat) (t : NatTrie α) (j : Nat) (hk : k < fuel) :
+    (t.insert x fuel k).get j = if j = k then some x else t.get j := by
+  induction fuel generalizing k t j with
+  | zero => omega
+  | succ n ih =>
+    have hget : ∀ (h : Option α) (e o : NatTrie α) (i : Nat),
+        (NatTrie.node h e o).get i =
+          if i = 0 then h else if i % 2 = 0 then e.get (i / 2) else o.get (i / 2) := by
+      intro h e o i; simp [NatTrie.get]
+    have hleaf : ∀ i, (NatTrie.leaf : NatTrie α).get i = none := fun _ => rfl
+    by_cases h0 : k = 0
+    · subst h0
+      cases t <;> simp only [NatTrie.insert, BEq.rfl, ↓reduceIte, hget, hleaf] <;>
+        by_cases hj : j = 0 <;> simp [hj]
+    · have hlt : k / 2 < n := by omega
+      by_cases h2 : k % 2 = 0 <;> cases t <;>
+        simp only [NatTrie.insert, beq_iff_eq, h0, h2, ↓reduceIte, hget, hleaf, ih _ _ _ hlt] <;>
+        by_cases hj : j = 0 <;> by_cases hj2 : j % 2 = 0 <;> by_cases hh : j / 2 = k / 2 <;>
+        first
+          | (have : j = k := by omega
+             simp [this, h0, h2]; done)
+          | (have : j ≠ k := by omega
+             simp [this, hj, hj2, hh, Ne.symm h0]; done)
+          | (exfalso; omega)
+
+/-- The values of `l` by their keys. From the right, so that the first entry of a key stays, as in `find?`. -/
+def ofList {β : Type} (key : β → Nat) (val : β → α) (l : List β) : NatTrie α :=
+  l.foldr (fun b t => t.insert (val b) (key b + 1) (key b)) .leaf
+
+theorem get_ofList {β : Type} (key : β → Nat) (val : β → α) (l : List β) (i : Nat) :
+    (ofList key val l).get i = (l.find? fun b => key b == i).map val := by
+  induction l with
+  | nil => rfl
+  | cons b bs ih =>
+    unfold ofList at *
+    rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
+    by_cases h : i = key b
+    · simp [h]
+    · simp [h, beq_false_of_ne (Ne.symm h), ih]
+
 theorem all_get {p : Nat → α → Bool} (t : NatTrie α) (k scale i : Nat) (x : α)
     (hAll : all p t k scale = true) (hGet : t.get i = some x) : p (k + scale * i) x = true := by
   induction t generalizing k scale i with

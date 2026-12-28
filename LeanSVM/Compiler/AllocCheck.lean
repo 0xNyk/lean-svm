@@ -71,7 +71,7 @@ def stmtOk (p : Program) : Stmt → Bool
 large function that was most of the time and memory of the check. It looks a block up in a table by its number. -/
 
 def needTable (need : Array Nat) : OptimizeProofs.NatTrie Nat :=
-  need.toList.zipIdx.foldr (fun p t => t.insert p.1 (p.2 + 1) p.2) .leaf
+  .ofList (·.2) (·.1) need.toList.zipIdx
 
 def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : Bool :=
   let table := needTable need
@@ -80,27 +80,26 @@ def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : B
     b.stmts.toList.all (stmtOk p) &&
       decide (stmtsBytes cert b.stmts.toList + afterWith at_ (targets b.term) ≤ at_ b.id)
 
-private theorem get_zipIdx (l : List Nat) (k i : Nat) :
-    ((l.zipIdx k).foldr (fun p t => t.insert p.1 (p.2 + 1) p.2) OptimizeProofs.NatTrie.leaf).get i =
-      if k ≤ i then l[i - k]? else none := by
+private theorem find_zipIdx (l : List Nat) (k i : Nat) :
+    ((l.zipIdx k).find? fun p => p.2 == i).map (·.1) = if k ≤ i then l[i - k]? else none := by
   induction l generalizing k with
-  | nil =>
-    simp only [List.zipIdx_nil, List.foldr_nil, List.getElem?_nil, ite_self]
-    rfl
+  | nil => simp only [List.zipIdx_nil, List.find?_nil, Option.map_none, List.getElem?_nil, ite_self]
   | cons x xs ih =>
-    rw [List.zipIdx_cons, List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), ih]
+    rw [List.zipIdx_cons, List.find?_cons]
     by_cases h : i = k
     · subst h
       simp
-    · rw [ite_eq_right h]
+    · rw [beq_false_of_ne (Ne.symm h)]
+      dsimp only
+      rw [ih]
       by_cases hk : k ≤ i
       · have : i - k = (i - (k + 1)) + 1 := by omega
         rw [ite_eq_left hk, ite_eq_left (show k + 1 ≤ i by omega), this, List.getElem?_cons_succ]
       · rw [ite_eq_right hk, ite_eq_right (by omega)]
 
 theorem needTable_get (need : Array Nat) (i : Nat) : ((needTable need).get i).getD 0 = need.getD i 0 := by
-  unfold needTable
-  rw [get_zipIdx, ite_eq_left (Nat.zero_le _), Nat.sub_zero, Array.getElem?_toList, Array.getD_eq_getD_getElem?]
+  rw [needTable, OptimizeProofs.NatTrie.get_ofList, find_zipIdx, ite_eq_left (Nat.zero_le _), Nat.sub_zero,
+    Array.getElem?_toList, Array.getD_eq_getD_getElem?]
 
 /-- The check as its parts read it. -/
 theorem checkFunc_eq (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) :

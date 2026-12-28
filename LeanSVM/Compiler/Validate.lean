@@ -130,47 +130,14 @@ open OptimizeProofs (NatTrie)
 def findBlock? (blocks : List Block) (bid : BlockId) : Option Block :=
   blocks.find? (fun b => b.id == bid)
 
-/-- The blocks by their numbers, so that the kernel finds one without walking the list. From the right,
-so that the first block of a number stays, as in `findBlock?`. -/
+/-- The blocks by their numbers, so that the kernel finds one without walking the list. -/
 def blockTable (blocks : List Block) : OptimizeProofs.NatTrie Block :=
-  blocks.foldr (fun b t => t.insert b (b.id + 1) b.id) .leaf
-
-theorem get_insert {α : Type} (x : α) (fuel k : Nat) (t : OptimizeProofs.NatTrie α) (j : Nat)
-    (hk : k < fuel) : (t.insert x fuel k).get j = if j = k then some x else t.get j := by
-  induction fuel generalizing k t j with
-  | zero => omega
-  | succ n ih =>
-    have hget : ∀ (h : Option α) (e o : OptimizeProofs.NatTrie α) (i : Nat),
-        (OptimizeProofs.NatTrie.node h e o).get i =
-          if i = 0 then h else if i % 2 = 0 then e.get (i / 2) else o.get (i / 2) := by
-      intro h e o i; simp [OptimizeProofs.NatTrie.get]
-    have hleaf : ∀ i, (OptimizeProofs.NatTrie.leaf : OptimizeProofs.NatTrie α).get i = none := fun _ => rfl
-    by_cases h0 : k = 0
-    · subst h0
-      cases t <;> simp only [OptimizeProofs.NatTrie.insert, BEq.rfl, ↓reduceIte, hget, hleaf] <;>
-        by_cases hj : j = 0 <;> simp [hj]
-    · have hlt : k / 2 < n := by omega
-      by_cases h2 : k % 2 = 0 <;> cases t <;>
-        simp only [OptimizeProofs.NatTrie.insert, beq_iff_eq, h0, h2, ↓reduceIte, hget, hleaf,
-          ih _ _ _ hlt] <;>
-        by_cases hj : j = 0 <;> by_cases hj2 : j % 2 = 0 <;> by_cases hh : j / 2 = k / 2 <;>
-        first
-          | (have : j = k := by omega
-             simp [this, h0, h2]; done)
-          | (have : j ≠ k := by omega
-             simp [this, hj, hj2, hh, Ne.symm h0]; done)
-          | (exfalso; omega)
+  .ofList (·.id) id blocks
 
 theorem blockTable_get (blocks : List Block) (bid : BlockId) :
     (blockTable blocks).get bid = findBlock? blocks bid := by
-  induction blocks with
-  | nil => rfl
-  | cons b bs ih =>
-    unfold blockTable findBlock? at *
-    rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
-    by_cases h : bid = b.id
-    · simp [h]
-    · simp [h, beq_false_of_ne (Ne.symm h), ih]
+  rw [blockTable, OptimizeProofs.NatTrie.get_ofList, Option.map_id, findBlock?]
+  rfl
 
 /-- Check that a list has no duplicate keys. -/
 def listNoDup [BEq α] : List α → Bool

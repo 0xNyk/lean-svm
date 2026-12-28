@@ -2449,21 +2449,14 @@ def lookupConsts (m : List (BlockId × List (VReg × UInt64))) (bid : BlockId) :
   | none => []
 
 /-- The constant facts by the numbers of their blocks, so that the kernel finds a block's facts without
-walking the list. From the right, so that the first entry of a number stays, as in `lookupConsts`. -/
+walking the list. -/
 def constTable (m : List (BlockId × List (VReg × UInt64))) : NatTrie (List (VReg × UInt64)) :=
-  m.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
+  .ofList (·.1) (·.2) m
 
 theorem constTable_get (m : List (BlockId × List (VReg × UInt64))) (bid : BlockId) :
     ((constTable m).get bid).getD [] = lookupConsts m bid := by
-  induction m with
-  | nil => rfl
-  | cons p ps ih =>
-    obtain ⟨k, cs⟩ := p
-    unfold constTable lookupConsts at *
-    rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
-    by_cases h : bid = k
-    · simp [h]
-    · simp [h, beq_false_of_ne (Ne.symm h), ih]
+  rw [constTable, NatTrie.get_ofList, lookupConsts]
+  cases m.find? (fun p => p.1 == bid) <;> rfl
 
 /-- Abstract transfer of constant facts through a single `Stmt`. -/
 def stepConstsStmt (cs : List (VReg × UInt64)) (s : Stmt) : List (VReg × UInt64) :=

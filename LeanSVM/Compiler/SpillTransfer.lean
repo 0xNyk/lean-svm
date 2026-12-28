@@ -209,43 +209,21 @@ environments quadratic in their length, and they hold some hundreds of registers
 
 /-- The table of `entries`; the first entry of a register wins, as in `SpillEnv.getList`. -/
 def spillTrie (l : List (VReg × SpillVal)) : OptimizeProofs.NatTrie SpillVal :=
-  l.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
+  .ofList (·.1) (·.2) l
 
-theorem natTrie_get_insert {α : Type} (x : α) : ∀ (fuel k : Nat) (t : OptimizeProofs.NatTrie α) (j : Nat), k < fuel →
-    (t.insert x fuel k).get j = if j = k then some x else t.get j
-  | 0, _, _, _, h => by omega
-  | fuel + 1, k, t, j, hk => by
-    have ih := natTrie_get_insert x fuel (k / 2)
-    have hlt : k ≠ 0 → k / 2 < fuel := by omega
-    have hj : j ≠ 0 → k ≠ 0 → j % 2 = k % 2 → (j / 2 = k / 2 ↔ j = k) := by omega
-    by_cases hk0 : k = 0
-    · subst hk0
-      cases t <;> by_cases hj0 : j = 0 <;> simp [OptimizeProofs.NatTrie.insert, OptimizeProofs.NatTrie.get, hj0]
-    · by_cases hj0 : j = 0
-      · have hne : ¬0 = k := Ne.symm hk0
-        subst hj0
-        by_cases hk2 : k % 2 = 0 <;> cases t <;> simp [OptimizeProofs.NatTrie.insert, OptimizeProofs.NatTrie.get, hk0, hk2, hne]
-      · by_cases hk2 : k % 2 = 0 <;> by_cases hj2 : j % 2 = 0
-        all_goals
-          cases t <;> simp [OptimizeProofs.NatTrie.insert, OptimizeProofs.NatTrie.get, hk0, hk2, hj0, hj2, ih _ _ (hlt hk0)]
-        all_goals
-          first
-            | (simp only [hj hj0 hk0 (by omega)])
-            | (have hne : j ≠ k := by omega
-               simp [hne])
-
-theorem spillTrie_get (r : VReg) : ∀ l : List (VReg × SpillVal),
-    ((spillTrie l).get r).getD .unknown = SpillEnv.getList l r
-  | [] => rfl
-  | (k, v) :: rest => by
-    have ih := spillTrie_get r rest
-    show (((spillTrie rest).insert v (k + 1) k).get r).getD .unknown = _
-    rw [natTrie_get_insert v (k + 1) k _ r (Nat.lt_succ_self k)]
+theorem spillTrie_get (r : VReg) (l : List (VReg × SpillVal)) :
+    ((spillTrie l).get r).getD .unknown = SpillEnv.getList l r := by
+  rw [spillTrie, OptimizeProofs.NatTrie.get_ofList]
+  induction l with
+  | nil => rfl
+  | cons p rest ih =>
+    obtain ⟨k, v⟩ := p
+    rw [List.find?_cons]
     by_cases h : r = k
     · subst h
       simp [SpillEnv.getList]
     · have hne : ¬k = r := Ne.symm h
-      simpa [SpillEnv.getList, h, hne] using ih
+      simpa [SpillEnv.getList, h, hne, beq_false_of_ne hne] using ih
 
 /-- Every register of `l` holds in `ta` a value below the one in `tb`. -/
 def entriesLe (valLe : SpillVal → SpillVal → Bool) (ta tb : OptimizeProofs.NatTrie SpillVal) (l : List (VReg × SpillVal)) : Bool :=
