@@ -521,6 +521,19 @@ private def renderSpillRun (tag args blk : String) (cert : SpillReachability.Spi
       s!"  {r}spillNodeRun_step (n := {spillPieceStmts}) {tag}Piece_{k} {tag}Run_{k + 1}\n"
   return (out, states[pieces]!.2.2)
 
+/-- The theorems `name 0 … name (parts.size - 1)`, one per range `(start, length)` of neighbouring ranges, joined
+in pairs by `lemmaName`: the text of the proof, its start and its length. -/
+private partial def joinRanges (lemmaName : String) (name : Nat → String) (parts : Array (Nat × Nat))
+    (lo hi : Nat) : String × Nat × Nat :=
+  if hi ≤ lo + 1 then
+    let (start, len) := parts[lo]!
+    (name lo, start, len)
+  else
+    let mid := (lo + hi) / 2
+    let (a, start, m) := joinRanges lemmaName name parts lo mid
+    let (b, _, n) := joinRanges lemmaName name parts mid hi
+    (s!"({lemmaName} {start} {m} {n}\n    {a}\n    {b})", start, m + n)
+
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
 private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
     (certV : SpillReachability.SpillProgCert) (p : Program) (fc : SpillReachability.SpillFuncCert) (f : Func) :
@@ -572,6 +585,12 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
     (if g.2.2 then s!"  {ch}all_take_one {g.1} (by decide +kernel) {name}Check_{u}_{g.1}_Block\n"
      else "  by decide +kernel\n")
   let longs := "".intercalate (groups.filterMap fun g => if g.2.2 then some (longText g.1) else none)
+  -- The ranges of all groups and the rest of the list, as one range list.
+  let joined (add step : String) (part : Nat → String) (rest : String) : String :=
+    if groups.isEmpty then rest else
+      let ranges := (groups.map fun g => (g.1, g.2.1)).toArray
+      let (proof, start, len) := joinRanges (ch ++ add) part ranges 0 ranges.size
+      s!"({ch}{step} {start} {len}\n    {proof}\n    {rest})"
   -- The clean blocks: one decision, or with a long block a group at a time.
   let cleanThm : String :=
     if !anyLong then
@@ -590,12 +609,11 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
       parts ++
       s!"theorem {name}SelfRest_{u} : ({fName}.blocks.toList.drop {last}).filterMap {self} = [] := by decide +kernel\n" ++
       s!"theorem {name}SelfAll_{u} : {fName}.blocks.toList.filterMap {self} = {selfAll} :=\n  " ++
-      (groups.zipIdx.foldr (init := s!"{name}SelfRest_{u}") fun (g, k) rest =>
-        s!"({ch}filterMap_drop_step {g.1} {g.2.1} {name}Selves_{u}_{k}\n    {rest})") ++ "\n" ++
+      joined "filterMap_take_add" "filterMap_drop_step" (s!"{name}Selves_{u}_" ++ toString ·)
+        s!"{name}SelfRest_{u}" ++ "\n" ++
       s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean :=\n" ++
       s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
-  let allText := groups.zipIdx.foldr (init := s!"{name}Rest_{u}") fun (g, k) rest =>
-    s!"({ch}all_drop_step {g.1} {g.2.1}\n    {name}Blocks_{u}_{k} {rest})"
+  let allText := joined "all_take_add" "all_drop_step" (s!"{name}Blocks_{u}_" ++ toString ·) s!"{name}Rest_{u}"
   -- The data's checks and the long blocks are one unit, and every other group of blocks is one of its own.
   { data :=
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
@@ -691,11 +709,14 @@ private def renderSpillChecks (name frame ec hs cert prog goalEc goalHs goalProg
     units := head :: nodes.flatMap (·.units),
     compose :=
       "".intercalate (nodes.map (·.compose)) ++
-      s!"theorem {name}Size : {goalProg}.helpers.size = {n} := by decide +kernel\n" ++
-      s!"theorem {name} : {r}checkSpillProgFrame {goal} = true :=\n" ++
+      s!"theorem {name}Size : {prog}.helpers.size = {n} := by decide +kernel\n" ++
+      s!"theorem {name}All : {r}checkSpillProgFrame {all} = true :=\n" ++
       s!"  {r}checkSpillProgFrame_of_nodes {name}Head {name}Node_0 fun i hi => match i, hi with\n" ++
       "".intercalate ((List.range n).map helper) ++
-      s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n\n" }
+      s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n" ++
+      -- The kernel alone compares the two spellings: the elaborator recurses through every helper.
+      s!"theorem {name} : {r}checkSpillProgFrame {goal} = true :=\n" ++
+      s!"  (show {r}checkSpillProgFrame {goal}\n    = {r}checkSpillProgFrame {all} by kernel_rfl).trans {name}All\n\n" }
 
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
