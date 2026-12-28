@@ -3042,11 +3042,16 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       return gs
   let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
   let common (x : FVarId) : Bool := ctxs.all (·.contains x)
-  -- The source of a single jump keeps its tests: one that comes again later is not decided here, and the next join can
-  -- still see it.
+  -- A single jump states its source with computed words under the names that it passes, and with the tests of truth
+  -- values that it knows taken: the block is passed `true` or `false` and does not make them again. The other tests stay:
+  -- one that comes again later is not decided here, and the next join can still see it.
   if jumps.size < 2 then
-    return (← joined? jumps fun j => do withWords common j (← sides j.goal).2 (onlyNames := true)).getD
-      (jumps.map (·.goal))
+    return (← joined? jumps fun j => do
+      let flags := j.known.filter fun f => match f.cond.eq? with
+        | some (α, x, _) => α.isConstOf ``Bool && x.isFVar
+        | none => false
+      let r ← takeBranches flags (← sides j.goal).2
+      r.mkEqTrans (← withWords common j r.expr (onlyNames := true))).getD (jumps.map (·.goal))
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
