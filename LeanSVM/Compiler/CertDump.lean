@@ -1182,12 +1182,24 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
   let tableThms := fields.map fun (f, _) =>
     s!"theorem abiTables_{f} :\n" ++
     s!"    ({c}LowerABIEndToEnd.buildABITables {ctxText}).{f} = abiTables.{f} := by kernel_rfl"
+  -- The links of the nodes, a theorem per block: one over all nodes does not finish on a large program.
+  let linkPred := s!"({c}LowerCertificate.checkNodeLink {ctxText})"
+  let blockCount := blocksOf ctx.cert
+  let linkThms := (List.range blockCount).map fun b =>
+    s!"theorem linkOk_{b} : block_{b}.all {linkPred} = true := by decide +kernel"
+  let linkJoin :=
+    s!"theorem linksRest_{blockCount} : rest_{blockCount}.all {linkPred} = true := _root_.rfl\n" ++
+    "\n".intercalate ((List.range blockCount).reverse.map fun b =>
+      s!"theorem linksRest_{b} : rest_{b}.all {linkPred} = true :=\n" ++
+      s!"  {c}CertChunk.all_of_split (a := block_{b}) (b := rest_{b + 1}) (by kernel_rfl) " ++
+        s!"linkOk_{b} linksRest_{b + 1}") ++ "\n\n"
   (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
     s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
     s!"    regFactsCert narrowFactsCert {ctxText}\n\n",
   -- Chunk `k` is `chunkSize` nodes of block `k / (64 / chunkSize)`.
-  (List.range (chunkCount ctx.cert)).map fun k =>
-    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel",
+  ((List.range (chunkCount ctx.cert)).map fun k =>
+    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel") ++
+    linkThms,
   s!"theorem restOk_{blocksOf ctx.cert} : rest_{blocksOf ctx.cert}.all nodePred = true := _root_.rfl\n" ++
   "\n".intercalate ((List.range (blocksOf ctx.cert)).reverse.map fun b =>
     let first := b * perBlock
@@ -1206,7 +1218,7 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
   s!"    ({pred}) = true :=\n" ++
   s!"  {c}LowerStackCell.all_checkCellNode_of_tables\n" ++
   s!"    ({c}LowerStackCell.ABITables.eq_of_fields\n      " ++
-    " ".intercalate (fields.map fun (f, _) => s!"abiTables_{f}") ++ ") nodesOk\n\n", tableThms)
+    " ".intercalate (fields.map fun (f, _) => s!"abiTables_{f}") ++ ") nodesOk\n\n" ++ linkJoin, tableThms)
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -1790,7 +1802,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "".intercalate (lowerChecks.map fun (name, stmt) =>
       -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
       let tactic := if name == "lowerCoverage" then "kernel_rfl" else "decide +kernel"
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by {tactic}\n") ++
+      let proof :=
+        if name == "lowerLinks" then
+          "\n  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ (by decide +kernel)\n" ++
+          "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
+          "    (by decide +kernel) (by decide +kernel)"
+        else s!"by {tactic}"
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n") ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++

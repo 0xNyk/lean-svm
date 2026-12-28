@@ -1694,18 +1694,22 @@ structure NodeLinksValid (ctx : LowerCtx) : Prop where
       ∃ n, ctx.cert.nodes[b.entryNode]? = some n ∧ n.irLoc = ⟨some b.helperLabel, 0, 0⟩)
   rodata : RodataBound ctx.rodata ctx.target
 
+/-- The links of one node: its successors and join targets are nodes, and its location is one of
+    the program. -/
+def checkNodeLink (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.succs.all (fun k => decide (k < ctx.cert.nodes.size)) &&
+  n.jpMap.all (fun q => decide (q.2 < ctx.cert.nodes.size)) && checkIRLoc ctx.target n.irLoc
+
 /-- Executable link checker. -/
 def checkNodeLinks (ctx : LowerCtx) : Bool :=
   decide (ctx.cert.entry < ctx.cert.nodes.size) &&
-  ctx.cert.nodes.toList.all (fun n =>
-    n.succs.all (fun k => decide (k < ctx.cert.nodes.size)) &&
-    n.jpMap.all (fun q => decide (q.2 < ctx.cert.nodes.size)) && checkIRLoc ctx.target n.irLoc) &&
+  ctx.cert.nodes.toList.all (checkNodeLink ctx) &&
   ctx.cert.helpers.toList.all (checkHelper ctx) &&
   decide (RodataBound ctx.rodata ctx.target)
 
 theorem checkNodeLinks_sound (ctx : LowerCtx) (h : checkNodeLinks ctx = true) :
     NodeLinksValid ctx := by
-  simp only [checkNodeLinks, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  simp only [checkNodeLinks, checkNodeLink, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   rcases h with ⟨⟨⟨hEntry, hNodes⟩, hHelpers⟩, hRo⟩
   refine ⟨hEntry, ?_, ?_, ?_, ?_, hRo⟩
   · intro n hn k hk

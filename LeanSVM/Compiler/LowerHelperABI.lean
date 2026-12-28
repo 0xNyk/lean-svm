@@ -533,6 +533,19 @@ def checkNodeLinksABI (ctx : LowerCtx) : Bool :=
   checkNodeLinks { ctx with cert := { ctx.cert with helpers := #[] } } &&
     ctx.cert.helpers.toList.all (checkHelperBinding ctx)
 
+/-- `checkNodeLinksABI` from its parts. A large certificate proves the one over all nodes block
+    by block. -/
+theorem checkNodeLinksABI_of_parts (ctx : LowerCtx)
+    (hEntry : decide (ctx.cert.entry < ctx.cert.nodes.size) = true)
+    (hNodes : ctx.cert.nodes.toList.all (checkNodeLink ctx) = true)
+    (hRodata : decide (RodataBound ctx.rodata ctx.target) = true)
+    (hHelpers : ctx.cert.helpers.toList.all (checkHelperBinding ctx) = true) :
+    checkNodeLinksABI ctx = true := by
+  have hNodes' : ctx.cert.nodes.toList.all
+      (checkNodeLink { ctx with cert := { ctx.cert with helpers := #[] } }) = true := hNodes
+  simp only [checkNodeLinksABI, checkNodeLinks, hEntry, hNodes', hRodata, hHelpers,
+    List.all_nil, Bool.and_self]
+
 /-- ABI link checking retains ordinary entry, successor, join, location, and rodata checks. -/
 theorem checkNodeLinksABI_graph (ctx : LowerCtx) (h : checkNodeLinksABI ctx = true) :
     NodeLinksValid { ctx with cert := { ctx.cert with helpers := #[] } } := by
