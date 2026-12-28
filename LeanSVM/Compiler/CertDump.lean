@@ -1253,7 +1253,7 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
       s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
-      s!"  {w}blocksFrom_piece2 {name}Piece_{k} {name}From_{k + 1}\n") ++
+      s!"  {w}blocksFrom_piece2 ({w}labelsFound_of_unique _ asmLabels) {name}Piece_{k} {name}From_{k + 1}\n") ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
     s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
     s!"({name}From_0 #[] _root_.rfl)\n"
