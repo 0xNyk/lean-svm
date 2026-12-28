@@ -1793,6 +1793,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
+    -- Looking each call's target up by name costs calls times labels; the encoder has found them all.
+    "theorem asmCallOffsets : _root_.LeanSVM.SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+    "    (_root_.LeanSVM.SBPF.AssembleBridge.collectLabelsFrom wholeInsns.toList [] 0).1 wholeInsns.toList 0 = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.callOffsetsFitInt32_of_replay elfReplay (by decide +kernel)\n" ++
     "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by\n" ++ toLength ++ "  all_goals decide\n" ++
     "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by\n" ++
     toLength ++ "  all_goals decide\n" ++
@@ -1920,7 +1924,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
       "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
-      "    h, asmLabels, _root_.Bool.true_and]\n" ++
+      "    h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
@@ -1934,6 +1938,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "      _root_.LeanSVM.SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
       "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : _root_.UInt64) else 0).toNat +\n" ++
       "        optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat)) = true := by\n" ++
+      "  have h : machReplay.whole = wholeInsns := _root_.rfl\n" ++
+      "  simp only [h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n"
     else "") ++
     -- The older statement is not written for a program that calls others.
