@@ -353,12 +353,15 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let own (needs : List String) (name body : String) :=
     let others := "".intercalate (needs.map fun n => s!"import {n}\n")
     (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
+  let apartMods := parts.apart.map fun (name, text) =>
+    (s!"{modName}_apart_{name}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ text ++ "\n" ++ footer)
   -- What uses the chunks and the sides.
   let lateName (name : String) := s!"{modName}_late_{name}"
   let needed := (chunkMods ++ sideMods).map (·.1)
   let lateMods := parts.late.map fun (name, needs, text) =>
     own (needed ++ needs.map lateName) (lateName name) (parts.header ++ text ++ "\n" ++ footer)
-  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++ lateMods ++
+  let beside := (stepMods ++ chunkMods ++ sideMods ++ apartMods).map (fun (name, text) => (name, [], text)) ++ lateMods ++
     (readBackModules modName meaning).map fun (name, needs, body) =>
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++

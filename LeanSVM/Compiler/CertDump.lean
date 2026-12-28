@@ -1398,6 +1398,9 @@ structure CertParts where
   base : String
   chunks : List String
   side : List String
+  /-- Theorems that need `base` only and are too dear to share the modules of `side`: name and text, each a module
+      of its own. -/
+  apart : List (String × String)
   /-- Declarations that may use `chunks` and `side`, and that `rest` uses, in parts that may be modules of their
       own: name, the parts it needs, text. A part comes after those it needs. -/
   late : List (String × List String × String)
@@ -1407,7 +1410,7 @@ structure CertParts where
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++
+  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side ++ p.apart.map (·.2)) ++ "\n\n" ++
     "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++
     "".intercalate (p.late.map (·.2.2)) ++ p.rest
 
@@ -1849,14 +1852,20 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let lowerTheorem (name : String) : String :=
     let (_, stmt) := (lowerChecks.find? (·.1 == name)).getD ("", "")
     s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n"
-  let lowerUnits :=
-    [lowerTheorem "lowerMono",
+  let lowerParts :=
+    [("lowerMono", lowerTheorem "lowerMono"),
      -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
-     lowerTheorem "lowerCertProg" ++
+     ("lowerCertProg", lowerTheorem "lowerCertProg" ++
        "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
-       "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n",
-     lowerTheorem "lowerRodata", lowerTheorem "lowerKinds", lowerTheorem "lowerRoot",
-     "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n"]
+       "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n"),
+     ("lowerRest", lowerTheorem "lowerRodata" ++ lowerTheorem "lowerKinds" ++ lowerTheorem "lowerRoot"),
+     ("machCFG",
+       "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n")]
+  -- The functions of the cell check, in this many modules.
+  let normModules := 8
+  let normParts := (List.range normModules).filterMap fun k =>
+    let mine := cellFields.1.zipIdx.filterMap fun (t, i) => if i % normModules == k then some t else none
+    if mine.isEmpty then none else some (s!"cells{k}", "".intercalate mine)
   -- The parts of `lowerLinks` and of `lowerCoverage` that need the data only. The second is stated over the
   -- helpers' labels written out, which the declarations that have them are compared with in `rest`.
   let linkCtx := "({ source := monoProg, rodata := monoRodata, target := rawProg, cert := lowerCert } :\n" ++
@@ -1864,15 +1873,15 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let lh := "_root_.LeanSVM.Compiler.LowerHelperABI."
   let coverageLabels := "[" ++ ",\n     ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
     s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "]"
-  let linkUnits :=
-    [s!"theorem lowerLinksEntry : _root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
+  let linkParts :=
+    [("links", s!"theorem lowerLinksEntry : _root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
        "  decide +kernel\n" ++
      s!"theorem lowerLinksRodata : _root_.Decidable.decide (_root_.LeanSVM.Compiler.LowerCertificate.RodataBound {linkCtx}.rodata {linkCtx}.target) = true := by\n" ++
        "  decide +kernel\n" ++
      s!"theorem lowerLinksHelpers : {linkCtx}.cert.helpers.toList.all ({lh}checkHelperBinding {linkCtx}) = true := by\n" ++
-       "  decide +kernel\n",
-     "theorem lowerCoverageLabels : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
-       s!"    (_root_.Option.none :: {coverageLabels}) = true := by kernel_rfl\n"]
+       "  decide +kernel\n"),
+     ("coverage", "theorem lowerCoverageLabels : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+       s!"    (_root_.Option.none :: {coverageLabels}) = true := by kernel_rfl\n")]
   let replayDefs :=
     regText.glue ++ narrowText.glue ++ lowerPost ++
     -- Named, so that the statement of `lowerCoverage` is the type of the field it fills: for a large
@@ -2058,7 +2067,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
-             regText.units ++ narrowText.units ++ lowerUnits ++ linkUnits ++ cellFields.1,
+             regText.units ++ narrowText.units,
+           apart := lowerParts ++ linkParts ++ normParts,
            late,
            steps := stepUnits,
            rest := replayDefs }
