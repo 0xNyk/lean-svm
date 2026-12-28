@@ -974,6 +974,39 @@ theorem termL_append (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Op
       (pre ++ (termL f ls find t next (a, c)).1, (termL f ls find t next (a, c)).2) :=
   EmitAppend.emitTermWith_append f (getLocL ls) find (loadVRegL_appends ls) t next pre a c
 
+/-- The function's label stands where its code starts: the comparison of the code says so, and the text is not
+    walked to the offset to read it. -/
+theorem label_of_checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) (name : String)
+    (h : checkFrameCode s whole offset size = true)
+    (head : s.orderedBlocks.toList.head?.map (fun b => blkLabel s.func b.id) = some name) :
+    whole[offset]? = some (.label name) := by
+  have code := generate_eq_of_checkFrameCode s whole offset size h
+  rw [generate_eq] at code
+  cases blocks : s.orderedBlocks.toList with
+  | nil => rw [blocks] at head; cases head
+  | cons b bs =>
+    rw [blocks] at head code
+    have named : blkLabel s.func b.id = name := Option.some.inj head
+    obtain ⟨rest, first⟩ := EmitAppend.emitHeadWith_first s.func (getLocL s.locs.reverse)
+      (callArgMovesL s.locs.reverse) (loadVRegL_appends s.locs.reverse) (storeVRegL_appends s.locs.reverse) b 0
+    have starts : ∃ tail, (blocksL s.func s.locs.reverse (findIn (b :: bs)) (b :: bs) (#[], 0)).1 =
+        #[.label name] ++ tail := by
+      unfold blocksL emitBlocksWith emitBlockWith
+      rw [← Prod.eta (emitHeadWith _ _ _ _ _ _ _), first, named,
+        EmitAppend.emitTermWith_append _ _ _ (loadVRegL_appends s.locs.reverse),
+        EmitAppend.emitBlocksWith_append _ _ _ (loadVRegL_appends s.locs.reverse)
+          (storeVRegL_appends s.locs.reverse)]
+      exact ⟨_, rfl⟩
+    obtain ⟨tail, starts⟩ := starts
+    rw [starts] at code
+    have at_ := congrArg (fun a : Array Insn => a.toList[0]?) code
+    simp only [codeAt, Array.toList_append, List.cons_append, List.nil_append, List.getElem?_cons_zero,
+      List.getElem?_take, List.getElem?_drop, Nat.add_zero] at at_
+    split at at_
+    · rw [← Array.getElem?_toList]
+      exact at_.symm
+    · cases at_
+
 /-- Each label of the code is found where it stands: no label is there twice. -/
 def LabelsFound (find : String → Option Nat) (get : Nat → Option Insn) : Prop :=
   ∀ i name, get i = some (.label name) → find name = some i
