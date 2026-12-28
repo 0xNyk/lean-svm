@@ -195,7 +195,28 @@ private structure FactText where
   /-- Names all of `data`. -/
   whole : String
   units : List String
+  /-- Per function, what puts its units together. -/
+  joins : List String
+  /-- The call sites of all functions. It uses all of `joins`. -/
+  sites : String
+  /-- Per helper, the check of the facts at its entry. They use `sites`. -/
+  entries : List String
+  /-- Puts all together. -/
   glue : String
+
+/-- Texts in at most `n` parts of about as many each, in their order. -/
+private def inGroups (n : Nat) (texts : List String) : List String :=
+  let size := max 1 ((texts.length + n - 1) / n)
+  (List.range ((texts.length + size - 1) / size)).map fun k => "".intercalate ((texts.drop (k * size)).take size)
+
+/-- The parts of one fact certificate's checks that are modules of their own. -/
+private def factParts (tag : String) (f : FactText) : List (String × List String × String) :=
+  -- So many modules for the functions, and as many for the helpers' entries.
+  let count := 4
+  let joins := (inGroups count f.joins).zipIdx.map fun (t, k) => (s!"{tag}Joins{k}", ([] : List String), t)
+  let sites := s!"{tag}Sites"
+  joins ++ (sites, joins.map (·.1), f.sites) ::
+    (inGroups count f.entries).zipIdx.map fun (t, k) => (s!"{tag}Entries{k}", [sites], t)
 
 /-- One fact certificate (`reg` or `narrow`) and its two checks. The certificate is one part per function, so
     that a function is checked against its own entries; the call sites are stated per function and read
@@ -282,7 +303,10 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
   { data := parts.zipWith (· ++ ·) (perFunc.map (·.1)),
     whole,
     units := perFunc.flatMap (·.2.1),
-    glue := "".intercalate (perFunc.map (·.2.2)) ++ sitesAll ++ "".intercalate helpers ++
+    joins := perFunc.map (·.2.2),
+    sites := sitesAll,
+    entries := helpers,
+    glue :=
   s!"def checked{kind}Facts : {fr}Checked{kind}Facts rawProg :=\n" ++
   s!"  {fr}Checked{kind}Facts.ofParts rawProg {cert} (by decide +kernel) {tag}PartFunc_0\n" ++
   s!"    {names} (by kernel_rfl)\n\n" }
@@ -2011,7 +2035,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
      ("textLen", ["text"], textLenThm),
      ("elfForm", ["textLen"], elfFormThm),
      ("textInsns", ["text"], textInsnsThm),
-     ("elf", ["elfForm", "textInsns"], elfReplayDefs)]
+     ("elf", ["elfForm", "textInsns"], elfReplayDefs)] ++
+    factParts "reg" regText ++ factParts "narrow" narrowText
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
