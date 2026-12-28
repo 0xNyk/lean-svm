@@ -178,4 +178,20 @@ def zeroStrideEntry (input : Ptr) : SolanaM Unit := do
   else
     SolanaM.fail 1
 
+/-- Fails with a code that it is given, after two places where paths come together. -/
+@[noinline] def limitFor (x y code : UInt64) : SolanaM UInt64 := do
+  let a ← if x < 10 then pure y else pure (y + 1)
+  let b ← if a < 100 then pure a else pure 100
+  if b < x then SolanaM.fail code else
+  return b
+
+/-- A code that is passed on from call to call, as a number and as a value that both arms of a branch give. -/
+def codeJoinEntry (input : Ptr) : SolanaM Unit := do
+  let x ← loadU64 input
+  let y ← loadU64 input 8
+  let r ← limitFor x y 7
+  let code ← if r < y then pure 9 else pure 11
+  let s ← limitFor y r code
+  log64 r s 0 0 0
+
 end LeanSVM.Verify.MeaningJoinTest

@@ -2554,6 +2554,112 @@ namespace Blocks
 /-- The statements that are proved, each with its proof. -/
 abbrev BlocksM := StateRefT (Array (Expr × Expr)) TacticM
 
+/-- The `x` of `x ≠ 0`. -/
+def nonzero? (e : Expr) : Option Expr := do
+  guard (e.isAppOfArity ``Ne 3 && (e.getArg! 0).isConstOf ``UInt64 && (e.getArg! 2).nat? == some 0)
+  return e.getArg! 1
+
+/-- Which arguments of a function, by their places, the proof that it never fails with code `0` needs to know about:
+those that are a code and so must not be `0`, and those that stay as they are where they are numbers, because the code
+is found out in the function. -/
+structure Needs where
+  nonzero : Std.HashSet Nat := {}
+  value : Std.HashSet Nat := {}
+  deriving Inhabited
+
+/-- What the statement `type` about a function takes as not `0`: a theorem that is proved already, or the hypothesis
+of an induction. -/
+def statedNeeds (type : Expr) : MetaM (Option (Name × Needs)) :=
+  forallTelescope type fun xs body => do
+    let call := body.appArg!
+    let .const f _ := call.getAppFn | return none
+    let args := call.getAppArgs
+    let mut needs : Needs := {}
+    for x in xs do
+      let some v := nonzero? (← inferType x) | continue
+      if let some i := args.findIdx? (· == v) then needs := { needs with nonzero := needs.nonzero.insert i }
+    return some (f, needs)
+
+/-- What the code of the block `n` needs of its arguments, given what the functions that it calls need. -/
+def blockNeeds (known : NameMap Needs) (n : Name) : MetaM Needs := do
+  let some value := (← getConstInfo n).value? (allowOpaque := true) | return {}
+  lambdaTelescope value fun xs body => do
+    let found ← IO.mkRef ((known.find? n).getD {})
+    let kept (e : Expr) : MetaM Unit := do
+      for x in xs, i in [0:xs.size] do
+        if (e.find? (· == x)).isSome then found.modify fun f => { f with value := f.value.insert i }
+    let code (e : Expr) : MetaM Unit := do
+      match xs.findIdx? (· == e) with
+      | some i => found.modify fun f => { f with nonzero := f.nonzero.insert i }
+      | none =>
+        -- A code that is computed here or read, not passed in: that it is not `0` can only come from the branches
+        -- around it, and these can compare with a number that the block is given.
+        if e.hasFVar || e.hasLooseBVars then
+          found.modify fun f => (Array.range xs.size).foldl (fun f i => { f with value := f.value.insert i }) f
+    -- Each shared part once: the text of a long function written out is far too long for more.
+    let mut seen : Std.HashSet Expr := {}
+    let mut todo := #[body]
+    repeat
+      let some t := todo.back? | break
+      todo := todo.pop
+      if seen.contains t then continue
+      seen := seen.insert t
+      match t with
+      | .app .. =>
+        let args := t.getAppArgs
+        if let .const c _ := t.getAppFn then
+          if c == ``SolanaM.fail then
+            if h : 1 < args.size then code args[1]
+          else if let some needs := known.find? c then
+            for a in args, i in [0:args.size] do
+              if needs.nonzero.contains i then code a
+              if needs.value.contains i then kept a
+        else todo := todo.push t.getAppFn
+        todo := todo ++ args
+      | .lam _ d b _ => todo := todo ++ #[d, b]
+      | .forallE _ d b _ => todo := todo ++ #[d, b]
+      | .letE _ d v b _ => todo := todo ++ #[d, v, b]
+      | .mdata _ b => todo := todo.push b
+      | .proj _ _ b => todo := todo.push b
+      | _ => pure ()
+    found.get
+
+/-- What all of `blocks` need of their arguments. -/
+def allNeeds (blocks : Array Name) : MetaM (NameMap Needs) := do
+  let mut known : NameMap Needs := {}
+  -- The functions that are called have their theorems, and a recursive one has its hypothesis.
+  let mut called : NameSet := {}
+  for n in blocks do
+    if let some value := (← getConstInfo n).value? (allowOpaque := true) then
+      called := value.getUsedConstants.foldl NameSet.insert called
+  for c in called do
+    if let some proved := (← getEnv).find? (c.appendAfter "_codes") then
+      if let some (_, needs) ← statedNeeds proved.type then known := known.insert c needs
+  if let some ih := (← getLCtx).findFromUserName? `ih then
+    if let some (f, needs) ← statedNeeds ih.type then
+      known := known.insert f needs
+      if let some first := blocks[0]? then known := known.insert first needs
+  -- A code that is passed on is one for the block that passes it, so this goes until nothing is new.
+  repeat
+    let mut new := false
+    for n in blocks.reverse do
+      let needs ← blockNeeds known n
+      let old := (known.find? n).getD {}
+      if needs.nonzero.size != old.nonzero.size || needs.value.size != old.value.size then
+        new := true
+        known := known.insert n needs
+    unless new do break
+  return known
+
+/-- A proof of `a ≠ 0`, for a number or for a variable of which the context says so. -/
+def nonzeroProof? (a : Expr) : MetaM (Option Expr) := do
+  if !a.hasFVar && !a.hasMVar then
+    let p ← mkAppM ``Ne #[a, ← mkNumeral (mkConst ``UInt64) 0]
+    unless (← withDefault <| whnf (← mkDecide p)).isConstOf ``true do return none
+    return some (← mkDecideProof p)
+  (← getLCtx).findDeclRevM? fun d => do
+    return if nonzero? (← instantiateMVars d.type) == some a then some d.toExpr else none
+
 structure Setting where
   blocks : NameSet
   /-- What to do with a goal that is not about a block. -/
@@ -2563,11 +2669,11 @@ structure Setting where
   /-- Whether the function calls itself. Then a block keeps what it is given of the function's arguments,
   and what is known about them: the hypothesis of the induction is about these. -/
   recursive : Bool
-  /-- The arguments of which the context says that they are not `0`, which the proof of a block needs. -/
-  premises : FVarIdSet
+  /-- What the blocks and the functions that they call need of their arguments. -/
+  needs : NameMap Needs
 
 /-- The arguments of `f` with variables for those that are not `kept`, given to `k` with the variables. -/
-partial def generalized (kept : Expr → Bool) (f : Expr) (args : Array Expr)
+partial def generalized (kept : Nat → Expr → Bool) (f : Expr) (args : Array Expr)
     (k : Expr → Array Expr → Array Expr → MetaM (Expr × Array Expr)) : MetaM (Expr × Array Expr) :=
   go f 0 #[] #[]
 where
@@ -2575,7 +2681,7 @@ where
     let some a := args[i]? | k e vars from'
     let t := (← whnf (← inferType e)).bindingDomain!
     -- An instance is about the variable that its proposition became.
-    if kept a && !t.hasAnyFVar (fun x => vars.any (·.fvarId! == x)) then go (.app e a) (i + 1) vars from'
+    if kept i a && !t.hasAnyFVar (fun x => vars.any (·.fvarId! == x)) then go (.app e a) (i + 1) vars from'
     else withLocalDeclD `x t fun x => go (.app e x) (i + 1) (vars.push x) (from'.push a)
 
 -- Each goal counts for itself. A count that began above would hold all the blocks below too.
@@ -2592,18 +2698,40 @@ partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := withCurrHeartbeat
     return
   let e := t.appArg!
   let ofOuter (x : Expr) : Bool := !x.hasAnyFVar fun v => !s.outer.contains v
-  -- Only what something is known about stays: every other argument that stays makes one statement per value.
-  let kept (x : Expr) : Bool :=
-    if s.recursive then ofOuter x else !x.hasFVar || x.isFVar && s.premises.contains x.fvarId!
+  -- What the code is does not depend on the values, so every argument becomes a variable and each block is proved
+  -- once. Only what a code is computed from stays as it is, and of a code it is stated that it is not `0`.
+  let args := e.getAppArgs
+  let needs := match e.getAppFn with
+    | .const n _ => (s.needs.find? n).getD {}
+    | _ => {}
+  let mut codes : Array (Nat × Expr) := #[]
+  let mut stays : Std.HashSet Nat := needs.value
+  for a in args, i in [0:args.size] do
+    unless needs.nonzero.contains i do continue
+    match ← nonzeroProof? a with
+    | some h => codes := codes.push (i, h)
+    -- Nothing says that it is not `0`, so the branches of the block must, with every number that it is given.
+    | none => stays := Std.HashSet.ofList (List.range args.size)
+  let kept (i : Nat) (x : Expr) : Bool :=
+    -- A recursive function keeps the variables of the whole theorem: the hypothesis of the induction is about these.
+    stays.contains i && !x.hasFVar || s.recursive && x.hasFVar && ofOuter x
   let mut known : Array (Expr × Expr) := #[]
   if s.recursive then
     for d in ← getLCtx do
       if s.outer.contains d.fvarId || d.isImplementationDetail then continue
       let c ← instantiateMVars d.type
-      if ofOuter c && (← isProp c) then known := known.push (c, d.toExpr)
-  let (statement, given) ← generalized kept e.getAppFn e.getAppArgs fun e' vars from' => do
-    let body := known.foldr (fun (c, _) b => .forallE `h c b .default) (.app t.appFn! e')
-    return (← mkForallFVars vars body, from' ++ known.map (·.2))
+      if c.hasFVar && ofOuter c && (← isProp c) then known := known.push (c, d.toExpr)
+  let (statement, given) ← generalized kept e.getAppFn args fun e' vars from' => do
+    let mut body := Expr.app t.appFn! e'
+    let mut proofs := #[]
+    for (i, h) in codes.reverse do
+      let v := e'.getAppArgs[i]!
+      -- An argument that stays has its proof already.
+      unless vars.contains v do continue
+      body := .forallE `h (← mkAppM ``Ne #[v, ← mkNumeral (mkConst ``UInt64) 0]) body .default
+      proofs := #[h] ++ proofs
+    body := known.foldr (fun (c, _) b => .forallE `h c b .default) body
+    return (← mkForallFVars vars body, from' ++ known.map (·.2) ++ proofs)
   let proof ← match (← get).find? (·.1 == statement) with
     | some (_, proof) => pure proof
     | none =>
@@ -2632,10 +2760,8 @@ elab_rules : tactic
     let outer ← g.withContext getLCtx
     let recursive := (outer.findFromUserName? `ih).isSome
     replaceMainGoal []
-    let premises := outer.foldl (init := {}) fun out d => Id.run do
-      unless d.type.isAppOfArity ``Ne 3 && (d.type.getArg! 1).isFVar do return out
-      return out.insert (d.type.getArg! 1).fvarId!
-    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive, premises }
+    let needs ← g.withContext <| Blocks.allNeeds blocks
+    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive, needs }
     discard <| (Blocks.prove setting g).run #[]
 
 end Compare
