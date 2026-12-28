@@ -2356,13 +2356,35 @@ def settledSource (j : Jump) : SameM (Option Simp.Result) := do
   modify fun s => { s with settled := s.settled.insert key found }
   return found
 
-/-- The source of `j` as that of `general`, if it can be written so. -/
+/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. Equal parts are passed
+over, and each pair of parts is looked at once. -/
+partial def otherShape (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+  if x == y || (← get).contains (x, y) then return false
+  modify (·.insert (x, y))
+  if let (.const n _, .const m _) := (x.getAppFn, y.getAppFn) then
+    if n != m || x.getAppNumArgs != y.getAppNumArgs then return true
+    for a in x.getAppArgs, b in y.getAppArgs do
+      if ← otherShape a b then return true
+    return false
+  match x, y with
+  | .lam _ t b _, .lam _ u c _ => return (← otherShape t u) || (← otherShape b c)
+  | _, _ => return false
+
+/-- Whether the jump `a` knows the opposite of what `b` knows: they are in different cases. -/
+def opposed (a b : Jump) : Bool :=
+  a.known.any fun f => b.known.any fun g => f.cond == g.cond && f.holds != g.holds
+
+/-- The source of `j` as that of `general`, if it can be written so. Where the two are in different cases and their
+sources have another shape, it is not tried: settling both is most of the time of a join in a long function.
+That is a guess, and it can be wrong where settling would have made them equal. Then the two only stay separate
+statements: nothing false can come from not joining. -/
 def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   let pair := (← general.key, ← j.key)
   if (← get).apart.contains pair then return none
   let found : Option Simp.Result ← do
     let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
     if same then pure (some { expr := r' }) else
+      if opposed general j && (otherShape (← sides j.goal).2 r').run' {} then pure none else
       let some mine ← settledSource j | pure none
       attempt? <| j.goal.withContext do
         let other ← settleAll j.known r'
