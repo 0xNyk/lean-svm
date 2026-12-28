@@ -622,12 +622,25 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
 
 /-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
     declaration's time limit. -/
-private def renderCellFields (param : VReg) : String :=
+private def renderCellFields (param : VReg) (helpers : Nat) : String :=
   let c := "_root_.LeanSVM.Compiler."
   let hs := "(normProg.helpers.toList.map " ++ c ++ "CellCheck.noSpill)"
   let ec := "(" ++ c ++ "CellCheck.noSpill normProg.entry)"
+  -- A theorem for each function: the check of all of them together passes the memory of one declaration.
+  let n := c ++ "CellNormal."
+  let parts := s!"(List.range rawProg.helpers.toList.length).all\n    ({n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList)"
+  let normTheorems :=
+    s!"theorem cellNorm_entry : {n}checkFirst cellFacts rawProg.entry normProg.entry = true := by decide +kernel\n" ++
+    "".intercalate ((List.range helpers).map fun i =>
+      s!"theorem cellNorm_{i} : {n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList {i} = true := by\n" ++
+      "  decide +kernel\n")
+  let chain := (List.range helpers).foldl (fun t i => s!"({n}all_range_succ {t} cellNorm_{i})")
+    s!"({n}all_range_zero _)"
+  let normProof :=
+    s!"\n  {n}checkNormal_of_parts cellNorm_entry (by decide +kernel) (by decide +kernel)\n" ++
+    s!"    (show {parts} = true from\n    {chain}) (by decide +kernel)"
   let fields : List (String × String × String) := [
-    ("hNorm", s!"{c}CellNormal.checkNormal cellFacts rawProg normProg = true", "by decide +kernel"),
+    ("hNorm", s!"{c}CellNormal.checkNormal cellFacts rawProg normProg = true", normProof),
     ("hAllocates", "normProg.allocates = true", "by decide +kernel"),
     ("hLayout", s!"{c}RuntimeFrameSafety.checkFrameLayout cellFrame normProg = true", "by decide +kernel"),
     ("hFrames", s!"{c}RuntimeFrameSafety.checkCertFrames cellFrame {ec}\n    {hs} = true", "by decide +kernel"),
@@ -638,6 +651,7 @@ private def renderCellFields (param : VReg) : String :=
       s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
+  normTheorems ++
   "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
   "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
   "  norm := normProg\n  facts := cellFacts\n  frame := cellFrame\n  spill := cellSpill\n" ++
@@ -1779,11 +1793,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  _root_.LeanSVM.Compiler.CertChunk.certifiedInsns_of_slices entryCertSpec\n" ++
     "    [" ++ helperSpecNames ++ "] (by kernel_rfl) (by kernel_rfl)\n" ++
     "    " ++ wholeSlices ++ "\n\n" ++
+    -- A theorem of its own: inside the definition the kernel's time on it counts against the elaborator's limit.
+    "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   machEntry,\n" ++
     "   [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"machHelper_{·}")) ++ "],\n" ++
-    "   by decide +kernel, (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   machCFG, (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
     "   machWhole⟩\n\n" ++
@@ -1792,7 +1808,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames frameCert\n" ++
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
     cellChecks.compose ++
-    (if allocates then renderCellFields cellParam else "") ++
+    (if allocates then renderCellFields cellParam res.rawProg.helpers.size else "") ++
     certChecks.compose ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else

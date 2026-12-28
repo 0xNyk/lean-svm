@@ -190,7 +190,7 @@ theorem encodeList_of_encodeListAt (look : String → Except String Nat) (lp : L
       split at h
       · cases h
       · rename_i bs endPc hrest
-        simp only [encodeList]
+        simp only [encodeList_cons]
         rw [encodeInsnAt_mono look lp agrees _ _ _ _ _ hb,
           encodeList_of_encodeListAt look lp agrees roBase roSize rest _ _ hrest]
         exact h
