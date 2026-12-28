@@ -343,7 +343,8 @@ def boundSource (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 : UInt64) : SolanaM Unit := do
     then x8 else 18446744073709551615
   let b9 := if (if 18446744073709551615 ≤ x9 then x9 - 18446744073709551615 else 0) ≤ 18446744073709551615
     then x9 else 18446744073709551615
-  if b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 = x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 then pure () else SolanaM.fail 103
+  if b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 = x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9
+    then pure () else SolanaM.fail 103
 
 example : (fun _ _ _ _ _ _ _ _ _ _ : UInt64 => boundKept) = boundSource := by
   funext x0 x1 x2 x3 x4 x5 x6 x7 x8 x9
