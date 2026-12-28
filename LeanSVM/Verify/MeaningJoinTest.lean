@@ -691,4 +691,27 @@ theorem rateNamed (a b x z m k : UInt64) (p : Ptr) : ratePaths a b x z m k p = (
 
 run_meta oneStatement ``rateNamed ``storeRate
 
+/-- The same without the second block, stated about functions. The types of `x` and `z` in the source's binders are
+found after the binders are read, and still both are words between which the statement has an `if`. -/
+def checkRate (y a b z m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if y ≤ m then do
+    storeU64 p 0 y
+    if a = 0 then storeU64 p 8 y else if a ≤ b then storeU64 p 8 z else storeU64 p 8 y
+  else SolanaM.fail 5
+
+def checkPaths (a b x z m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a = 0 then storeU64 p 24 1 >>= fun _ => checkRate x a b z m p
+  else if a ≤ b then storeU64 p 24 2 >>= fun _ => checkRate z a b z m p
+  else storeU64 p 24 3 >>= fun _ => checkRate x a b z m p
+
+example : checkPaths = fun a b x z m p => (do
+    storeU64 p 24 (if a = 0 then 1 else if a ≤ b then 2 else 3)
+    let y ← pure (if a = 0 then x else if a ≤ b then z else x)
+    if y ≤ m then do
+      storeU64 p 0 y
+      storeU64 p 8 y
+    else SolanaM.fail 5) := by
+  funext a b x z m p
+  svm_same [checkPaths, checkRate] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

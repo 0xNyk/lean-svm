@@ -3165,6 +3165,8 @@ elab_rules : tactic
     let sources ← ss.getElems.mapM fun x => realizeGlobalConstNoOverload x
     let copies ← cs.getElems.mapM fun x => realizeGlobalConstNoOverload x
     let g ← getMainGoal
+    -- The types of a statement's binders can still be ones that were found later. Terms are compared as they stand.
+    instantiateMVarDeclMVars g
     let mut kept : NameSet := {}
     for e in values ++ (sources.filterMap env.find?).map (·.type) do
       kept := e.getUsedConstants.foldl (·.insert ·) kept
