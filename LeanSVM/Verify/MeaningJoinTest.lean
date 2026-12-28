@@ -549,4 +549,17 @@ theorem flagOnce : pickPaths = fun a t m r o p => (do
 
 run_meta oneStatement ``flagOnce ``storePick
 
+/-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
+there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
+def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
+  if d = 0 then pure () else
+    if (s - if s ≤ s then s else 0) - d = 0 then storeU64 p 0 1 >>= fun _ => storeU64 p 8 1 else pure ()
+
+def restFails (s d : UInt64) (_p : Ptr) : SolanaM Unit :=
+  if d = 0 then pure () else if (s - if s ≤ s then s else 0) - d = 0 then SolanaM.fail 114 else pure ()
+
+example : restStores = restFails := by
+  funext s d p
+  svm_same [restStores] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

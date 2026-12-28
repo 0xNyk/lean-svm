@@ -276,6 +276,10 @@ theorem decide_known_true (p : Prop) [Decidable p] (h : p = True) : decide p = t
 
 theorem decide_known_false (p : Prop) [Decidable p] (h : p = False) : decide p = false := by simp [h]
 
+/-- What is left of `a - a - x` is `0 - x`. Where that is known to be zero, `x` is. -/
+theorem zeroSubEqZero64 (x : UInt64) : (0 - x = 0) = (x = 0) :=
+  propext ⟨fun h => ((UInt64.sub_eq_iff_eq_add.mp h).trans (UInt64.zero_add x)).symm, fun h => by simp [h]⟩
+
 theorem zeroLe64 (a : UInt64) : (0 ≤ a) = True := eq_true (UInt64.le_iff_toNat_le.mpr (Nat.zero_le _))
 theorem ltZero64 (a : UInt64) : (a < 0) = False := eq_false fun h => Nat.not_lt_zero _ (UInt64.lt_iff_toNat_lt.mp h)
 
@@ -3063,6 +3067,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
+      UInt64.sub_self, zeroSubEqZero64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
