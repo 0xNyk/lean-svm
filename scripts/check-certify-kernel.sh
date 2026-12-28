@@ -57,7 +57,7 @@ open(sys.argv[2], 'wb').write(data)
 PY
 # The comparison of the certificate's bytes with the supplied ones, and nothing else, is what is false.
 rejected_bytes() {
-  grep -A1 -x '  fullCert.elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
+  grep -A1 -x '  elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
 }
 if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof >"$work/bad.log" 2>&1; then
   echo "FAIL: the flipped .so was accepted"
