@@ -1389,6 +1389,17 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   let constants := (← constantWords).map (·.1)
   let facts ← conditions
   let facts ← if full then facts.mapM (inFull ·) else pure facts
+  -- `a ∨ b` where `a` is known not to hold says that `b` does. That `b` does not can be known too.
+  let facts ← facts.foldlM (init := facts) fun all f => do
+    unless f.holds do return all
+    let some (a, b) := f.cond.app2? ``Or | return all
+    let denied (c : Expr) := all.find? fun f => !f.holds && f.cond == c
+    let h ← mkOfEqTrue f.proof
+    if let some no := denied a then
+      return all.push (← factOf b (← mkAppM ``Or.resolve_left #[h, ← mkOfEqFalse no.proof]) true)
+    if let some no := denied b then
+      return all.push (← factOf a (← mkAppM ``Or.resolve_right #[h, ← mkOfEqFalse no.proof]) true)
+    return all
   let given ← facts.mapM fun f => do
     if (f.cond.find? (constants.contains ·)).isNone then return f
     if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f

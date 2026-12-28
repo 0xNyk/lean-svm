@@ -437,4 +437,16 @@ run_elab do
       Lean.Meta.check (← found.getProof)
       unless found.expr == y do throwError "not found: {found.expr}"
 
+/-- The stores differ where `x = 0 ∨ y = z` holds and neither of the two does: only the disjunction says that no
+input gets there. -/
+def neitherFirst (x y z : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x = 0 ∨ y = z then (if x = 0 then pure () else if y = z then pure () else storeU64 p 0 1) else pure ()
+
+def neitherSecond (x y z : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x = 0 ∨ y = z then (if x = 0 then pure () else if y = z then pure () else storeU64 p 0 2) else pure ()
+
+example : neitherFirst = neitherSecond := by
+  funext x y z p
+  svm_same [neitherFirst] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
