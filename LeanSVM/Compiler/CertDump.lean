@@ -171,8 +171,8 @@ private def renderFactsCert {α : Type} [Repr α] (name type : String) (entries 
     wrapLines 2 116 ("_root_.List.flatten [" ++ ", ".intercalate ((List.range n).map (s!"{name}_{·}")) ++ "]") ++
     "\n\n"
 
-/-- The blocks of one declaration of a fact check: Lean's time limit is per declaration. -/
-private def factGroupSize : Nat := 32
+/-- The blocks of one declaration of a fact check: Lean's time limit and the kernel's memory are per declaration. -/
+private def factGroupSize : Nat := 16
 
 /-- The groups of a function's blocks, a theorem each by `group k offset blocks`, and the term that puts them
     together with `join` over the blocks left after the last one. -/
