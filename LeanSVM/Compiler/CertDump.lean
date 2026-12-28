@@ -1857,6 +1857,22 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
        "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n",
      lowerTheorem "lowerRodata", lowerTheorem "lowerKinds", lowerTheorem "lowerRoot",
      "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n"]
+  -- The parts of `lowerLinks` and of `lowerCoverage` that need the data only. The second is stated over the
+  -- helpers' labels written out, which the declarations that have them are compared with in `rest`.
+  let linkCtx := "({ source := monoProg, rodata := monoRodata, target := rawProg, cert := lowerCert } :\n" ++
+    "    _root_.LeanSVM.Compiler.LowerCertificate.LowerCtx)"
+  let lh := "_root_.LeanSVM.Compiler.LowerHelperABI."
+  let coverageLabels := "[" ++ ",\n     ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+    s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "]"
+  let linkUnits :=
+    [s!"theorem lowerLinksEntry : _root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
+       "  decide +kernel\n" ++
+     s!"theorem lowerLinksRodata : _root_.Decidable.decide (_root_.LeanSVM.Compiler.LowerCertificate.RodataBound {linkCtx}.rodata {linkCtx}.target) = true := by\n" ++
+       "  decide +kernel\n" ++
+     s!"theorem lowerLinksHelpers : {linkCtx}.cert.helpers.toList.all ({lh}checkHelperBinding {linkCtx}) = true := by\n" ++
+       "  decide +kernel\n",
+     "theorem lowerCoverageLabels : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+       s!"    (_root_.Option.none :: {coverageLabels}) = true := by kernel_rfl\n"]
   let replayDefs :=
     regText.glue ++ narrowText.glue ++ lowerPost ++
     -- Named, so that the statement of `lowerCoverage` is the type of the field it fills: for a large
@@ -1868,12 +1884,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "theorem lowerLinks : _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI " ++
     "⟨monoProg, monoRodata, rawProg, lowerCert⟩ = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ (by decide +kernel)\n" ++
+    "  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ lowerLinksEntry\n" ++
     "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
-    "    (by decide +kernel) (by decide +kernel)\n" ++
-    -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
+    "    lowerLinksRodata lowerLinksHelpers\n" ++
+    "theorem lowerHelperLabels : lowerHelperReplays.map (·.label?) =\n" ++
+    s!"    {coverageLabels} := by kernel_rfl\n" ++
     "theorem lowerCoverage : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
-    "    (_root_.Option.none :: lowerHelperReplays.map (·.label?)) = true := by kernel_rfl\n" ++
+    "    (_root_.Option.none :: lowerHelperReplays.map (·.label?)) = true := by\n" ++
+    "  rw [lowerHelperLabels]; exact lowerCoverageLabels\n" ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
@@ -2040,7 +2058,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
-             regText.units ++ narrowText.units ++ lowerUnits ++ cellFields.1,
+             regText.units ++ narrowText.units ++ lowerUnits ++ linkUnits ++ cellFields.1,
            late,
            steps := stepUnits,
            rest := replayDefs }
