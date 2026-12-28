@@ -2351,9 +2351,11 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     -- Whether the source of the jump `i` has no test left for `t`, which is about a word that it passes where the
     -- block tests one. Without `t` the statement about all of the jumps can then be false.
     let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
-      unless vars.any (fun (es, x) => testedArgs.contains x && mentions (!common ·) es[i]! &&
-          (t.find? (· == es[i]!)).isSome) do return false
       let c := if t.isAppOfArity ``Not 1 then t.appArg! else t
+      -- Only a test of such a word against a number: a fact such as `a ≤ a + b` is one that the source never asked.
+      let some (_, w, v) := c.eq? | return false
+      unless v.isAppOf ``OfNat.ofNat && vars.any (fun (es, x) => testedArgs.contains x && es[i]! == w &&
+          mentions (!common ·) w) do return false
       return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
     let testedInSource := Id.run do
