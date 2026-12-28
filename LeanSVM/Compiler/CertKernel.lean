@@ -66,10 +66,7 @@ private def dischargeSection (entry : String) (so : ByteArray) (certified calls 
   s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
   "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq))\n" ++
   "    neverErr0\n\n" ++
-  "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
-  CertDump.renderByteDefs "suppliedElf" so ++
-  "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
-  s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
+  "theorem supplied_eq : fullCert.elfBytes = suppliedElf := suppliedBytes\n\n" ++
   (if certified then
     -- Each premise is a declaration of its own: Lean's time limit is per declaration.
     s!"theorem certExtern : {c}LowerRefusal.checkExternNodes fullCert.lowerReplay.ctx = true := by\n" ++
@@ -294,6 +291,12 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     throw "lowered entry declaration is not first"
   unless d.params.length == 1 do throw "lowered entry does not take a single pointer"
   let parts ← CertDump.renderCursorCertParts modName targetMod entryStr res
+  -- The comparison with the file needs the bytes only, so it is a part of its own.
+  let parts := { parts with late := parts.late ++ [("supplied", [],
+    "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
+    CertDump.renderByteDefs "suppliedElf" so ++
+    "theorem suppliedBytes : elfBytes = suppliedElf :=\n" ++
+    "  _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n")] }
   let footer := s!"end {modName}\n"
   unless parts.rest.endsWith footer do
     throw "unexpected generated module footer"
@@ -350,7 +353,12 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let own (needs : List String) (name body : String) :=
     let others := "".intercalate (needs.map fun n => s!"import {n}\n")
     (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
-  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
+  -- What uses the chunks and the sides.
+  let lateName (name : String) := s!"{modName}_late_{name}"
+  let needed := (chunkMods ++ sideMods).map (·.1)
+  let lateMods := parts.late.map fun (name, needs, text) =>
+    own (needed ++ needs.map lateName) (lateName name) (parts.header ++ text ++ "\n" ++ footer)
+  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++ lateMods ++
     (readBackModules modName meaning).map fun (name, needs, body) =>
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++

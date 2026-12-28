@@ -652,7 +652,7 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
 
 /-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
     declaration's time limit. -/
-private def renderCellFields (param : VReg) (helpers : Nat) : String :=
+private def renderCellFields (param : VReg) (helpers : Nat) : List String × String :=
   let c := "_root_.LeanSVM.Compiler."
   let hs := "(normProg.helpers.toList.map " ++ c ++ "CellCheck.noSpill)"
   let ec := "(" ++ c ++ "CellCheck.noSpill normProg.entry)"
@@ -660,8 +660,8 @@ private def renderCellFields (param : VReg) (helpers : Nat) : String :=
   let n := c ++ "CellNormal."
   let parts := s!"(List.range rawProg.helpers.toList.length).all\n    ({n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList)"
   let normTheorems :=
-    s!"theorem cellNorm_entry : {n}checkFirst cellFacts rawProg.entry normProg.entry = true := by decide +kernel\n" ++
-    "".intercalate ((List.range helpers).map fun i =>
+    s!"theorem cellNorm_entry : {n}checkFirst cellFacts rawProg.entry normProg.entry = true := by decide +kernel\n" ::
+    ((List.range helpers).map fun i =>
       s!"theorem cellNorm_{i} : {n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList {i} = true := by\n" ++
       "  decide +kernel\n")
   let chain := (List.range helpers).foldl (fun t i => s!"({n}all_range_succ {t} cellNorm_{i})")
@@ -681,12 +681,15 @@ private def renderCellFields (param : VReg) (helpers : Nat) : String :=
       s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
-  normTheorems ++
-  "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
+  let checks (ofNorm : Bool) := (fields.filter fun (n, _, _) => (n == "hNorm") == ofNorm).map
+    fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n"
+  -- `hNorm` alone uses the theorems about the functions.
+  (normTheorems ++ checks false,
+  "".intercalate (checks true) ++
   "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
   "  norm := normProg\n  facts := cellFacts\n  frame := cellFrame\n  spill := cellSpill\n" ++
   s!"  entryParam := {param}\n  hSpill := cellSpillCheck\n" ++
-  "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n"
+  "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n")
 
 /-- `checkSpillProgFrame` for one program, a function per declaration
     (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. The units state the program
@@ -1371,6 +1374,9 @@ structure CertParts where
   base : String
   chunks : List String
   side : List String
+  /-- Declarations that may use `chunks` and `side`, and that `rest` uses, in parts that may be modules of their
+      own: name, the parts it needs, text. A part comes after those it needs. -/
+  late : List (String × List String × String)
   /-- The optimizer's steps, apart from `base`; `rest` needs all of them. -/
   steps : List StepUnit
   rest : String
@@ -1378,7 +1384,8 @@ structure CertParts where
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
   p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++
-    "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ p.rest
+    "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++
+    "".intercalate (p.late.map (·.2.2)) ++ p.rest
 
 /-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
 def importLines (targetMod : String) (allocates : Bool) : String :=
@@ -1518,8 +1525,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     let rest := List.range' i (helperSpecs.length - i)
     let replays := ", ".intercalate (rest.map (s!"machHelper_{·}"))
     let next := if i + 1 < helperSpecs.length then s!"machChain_{i + 1}" else "_root_.trivial"
-    sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" s!"machHelperFast_{i}" hOffs[i]!
-      (codeSize helperSpecs[i]!) ++
     s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
     s!"    [{replays}] {hOffs[i]!} :=\n" ++
     "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
@@ -1527,8 +1532,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"     (_root_.LeanSVM.Compiler.MachineReplayWalk.label_of_checkFrameCode helperCertSpec_{i} wholeInsns\n" ++
     s!"       {hOffs[i]!} {codeSize helperSpecs[i]!} _ machHelperFast_{i}Code (by decide +kernel)),\n" ++
     s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
-  let machChains :=
+  let machSizes :=
     sizeThm "machSizeEntry" "machEntry" "entryCertSpec" "machEntryFast" 0 (codeSize entrySpec) ++
+    "".intercalate ((List.range helperSpecs.length).map fun i =>
+      sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" s!"machHelperFast_{i}" hOffs[i]!
+        (codeSize helperSpecs[i]!))
+  let machChains :=
     "".intercalate ((List.range helperSpecs.length).reverse.map chainThm)
   let hChainProof :=
     if helperSpecs.isEmpty then "_root_.trivial"
@@ -1772,7 +1781,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaTail.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n"
-  let textDefs :=
+  let textWitnessDefs :=
     "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
     s!"  ⟨wholeInsns.toList, [], 0, finalLabels, {labelRes.2}, by decide +kernel⟩\n\n" ++
     restDefs ++
@@ -1781,17 +1790,20 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"  ⟨textRestI_0, 0, {endPc}, _root_.ByteArray.mk textRestB_0.toArray,\n" ++
     "   _root_.LeanSVM.Compiler.ElfReplay.encodeSegment_of_list _ _ _ _ _ _ _ textRestOk_0⟩\n\n" ++
     "theorem textSize : textWitness.bytes.size = textRestB_0.length := by\n" ++
-    "  show (textRestB_0.toArray).size = _\n  rw [_root_.List.size_toArray]\n" ++
-    s!"theorem textLen : textRestB_0.length = {res.textBytes} := by decide +kernel\n" ++
+    "  show (textRestB_0.toArray).size = _\n  rw [_root_.List.size_toArray]\n"
+  let textLenThm := s!"theorem textLen : textRestB_0.length = {res.textBytes} := by decide +kernel\n"
+  let elfFormThm :=
     "theorem elfForm : elfBytes = _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata\n" ++
     "    textWitness.bytes.size ++ textWitness.bytes ++\n" ++
     "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size := by\n" ++
     "  rw [textSize, textLen]\n" ++
     "  apply _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList\n" ++
     "  simp only [textWitness, _root_.ByteArray.data_append, _root_.Array.toList_append]\n" ++
-    "  decide +kernel\n" ++
+    "  decide +kernel\n"
+  let textInsnsThm :=
     "theorem textInsns : textWitness.insns = wholeInsns.toList :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.eq_of_sameList _ _ (by decide +kernel)\n\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.eq_of_sameList _ _ (by decide +kernel)\n\n"
+  let elfReplayDefs :=
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
@@ -1808,8 +1820,21 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
     "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
     "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
+  let cellFields := if allocates then renderCellFields cellParam res.rawProg.helpers.size else ([], "")
+  -- The checks of the lowering that need the data only.
+  let lowerTheorem (name : String) : String :=
+    let (_, stmt) := (lowerChecks.find? (·.1 == name)).getD ("", "")
+    s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n"
+  let lowerUnits :=
+    [lowerTheorem "lowerMono",
+     -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
+     lowerTheorem "lowerCertProg" ++
+       "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
+       "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n",
+     lowerTheorem "lowerRodata", lowerTheorem "lowerKinds", lowerTheorem "lowerRoot",
+     "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n"]
   let replayDefs :=
-    regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
+    regText.glue ++ narrowText.glue ++ lowerPost ++
     -- Named, so that the statement of `lowerCoverage` is the type of the field it fills: for a large
     -- program the elaborator does not finish comparing it with the list of labels written out.
     "def lowerHelperReplays : _root_.List (_root_.LeanSVM.Compiler.LowerProgramReplay.LowerFunctionReplay lowerCert\n" ++
@@ -1817,20 +1842,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "      ⟨monoProg, monoRodata, rawProg, lowerCert⟩)) :=\n" ++
     "  [" ++ String.intercalate ",\n" helperLowerDefs ++ "]\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
-    "".intercalate ((lowerChecks.filter (·.1 != "lowerCFG")).map fun (name, stmt) =>
-      -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
-      let tactic := if name == "lowerCoverage" then "kernel_rfl" else "decide +kernel"
-      let proof :=
-        if name == "lowerLinks" then
-          "\n  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ (by decide +kernel)\n" ++
-          "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
-          "    (by decide +kernel) (by decide +kernel)"
-        else s!"by {tactic}"
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n" ++
-      (if name != "lowerCertProg" then "" else
-        "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
-        "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n")) ++
+    "theorem lowerLinks : _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI " ++
+    "⟨monoProg, monoRodata, rawProg, lowerCert⟩ = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ (by decide +kernel)\n" ++
+    "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
+    "    (by decide +kernel) (by decide +kernel)\n" ++
+    -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
+    "theorem lowerCoverage : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+    "    (_root_.Option.none :: lowerHelperReplays.map (·.label?)) = true := by kernel_rfl\n" ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
@@ -1848,11 +1867,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "   [" ++ ", ".intercalate ((List.range helperOpt.length).map (s!"optHelper_{·}")) ++ "],\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), optPruned, (by kernel_rfl)⟩\n\n" ++
-    "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    entryMach.2 ++
-    "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
-    "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
-    "".intercalate helperMachList ++
     machChains ++
     "theorem machWhole : wholeInsns = _root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns optProg\n" ++
     "    entryCertSpec.toFuncCert\n" ++
@@ -1861,8 +1875,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  _root_.LeanSVM.Compiler.CertChunk.certifiedInsns_of_slices entryCertSpec\n" ++
     "    [" ++ helperSpecNames ++ "] (by kernel_rfl) (by kernel_rfl)\n" ++
     "    " ++ wholeSlices ++ "\n\n" ++
-    -- A theorem of its own: inside the definition the kernel's time on it counts against the elaborator's limit.
-    "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   machEntry,\n" ++
@@ -1876,7 +1888,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames frameCert\n" ++
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
     cellChecks.compose ++
-    (if allocates then renderCellFields cellParam res.rawProg.helpers.size else "") ++
+    cellFields.2 ++
     certChecks.compose ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
@@ -1990,10 +2002,21 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     [("spill", [], spillData), ("cell", ["programs"], cellData)] ++
     numbered "regFacts" ["programs"] (packData factModuleBytes regText.data) ++
     numbered "narrowFacts" ["programs"] (packData factModuleBytes narrowText.data)
+  let late : List (String × List String × String) :=
+    [("mach", [], entryMach.2 ++
+        "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
+        "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
+        "".intercalate helperMachList ++ machSizes),
+     ("text", [], textWitnessDefs),
+     ("textLen", ["text"], textLenThm),
+     ("elfForm", ["textLen"], elfFormThm),
+     ("textInsns", ["text"], textInsnsThm),
+     ("elf", ["elfForm", "textInsns"], elfReplayDefs)]
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
-             regText.units ++ narrowText.units,
+             regText.units ++ narrowText.units ++ lowerUnits ++ cellFields.1,
+           late,
            steps := stepUnits,
            rest := replayDefs }
 
