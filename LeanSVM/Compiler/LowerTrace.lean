@@ -660,7 +660,7 @@ private def inlineCaptures (source : MonoProgram) (p : Program) (probe : LowerNo
   let ctx ← context source p
   let resume ← requireSome "missing replay inline resume" ctx.cert.nodes[id]?
   let cache := LowerInline.mkSavedToCache ctx probe resume
-  let saved := vars.filter (fun q => q.1 != dst && cache.check ctx probe resume q.2)
+  let saved := vars.filter (fun q => q.1 != dst && cache.check q.2)
   let resume := { resume with varMap := resume.varMap.filter (fun q => q.1 == dst) ++ saved }
   modify fun st => { st with nodes := st.nodes.set! id resume }
   return resume
