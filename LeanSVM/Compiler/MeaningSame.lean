@@ -2435,6 +2435,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
             (vars.find? (·.1[there[0]!]! == e)).map (·.2)
           if p == a then continue
           if value && !p.eq?.any (fun (_, v, x) => !v.isMVar && x.isMVar && needed v) then continue
+          -- A variable that all of the jumps say something of has its premise already.
+          if value && p.eq?.any (fun (_, _, x) => linked.any (·.1 == x)) then continue
           if mentions (!common ·) p then
             if value then continue
             if ← lost there[0]! t then return none
