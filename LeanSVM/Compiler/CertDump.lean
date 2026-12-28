@@ -1815,7 +1815,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "      ⟨monoProg, monoRodata, rawProg, lowerCert⟩)) :=\n" ++
     "  [" ++ String.intercalate ",\n" helperLowerDefs ++ "]\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "".intercalate (lowerChecks.map fun (name, stmt) =>
+    -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
+    "".intercalate ((lowerChecks.filter (·.1 != "lowerCFG")).map fun (name, stmt) =>
       -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
       let tactic := if name == "lowerCoverage" then "kernel_rfl" else "decide +kernel"
       let proof :=
@@ -1824,7 +1825,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
           "    (by decide +kernel) (by decide +kernel)"
         else s!"by {tactic}"
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n") ++
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n" ++
+      (if name != "lowerCertProg" then "" else
+        "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
+        "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n")) ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
