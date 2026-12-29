@@ -1306,9 +1306,14 @@ theorem standingTest (a m x y p q : UInt64)
   · simp only [h, implied h, ite_true]
   · simp only [h, ite_false]
 
-run_elab do
-  Lean.Meta.forallTelescope (← Lean.getConstInfo ``standingTest).type fun xs goal => do
-    let #[a, m, x, y, _, _, _] := xs | throwError "other variables"
+/-- Proves the statement of `name` by `run`, with forty facts about other things in the context. Its first four
+variables are `a m x y`. -/
+def amongOthers (name : Lean.Name) (run : Lean.MVarId → Compiler.Meaning.Same.SameM Unit) : Lean.Elab.TermElabM Unit := do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo name).type fun xs goal => do
+    let some a := xs[0]? | throwError "no variables"
+    let some m := xs[1]? | throwError "no variables"
+    let some x := xs[2]? | throwError "no variables"
+    let some y := xs[3]? | throwError "no variables"
     let word := Lean.mkConst ``UInt64
     -- Forty facts about other things.
     let others ← (Array.range 40).mapM fun i => do
@@ -1327,9 +1332,28 @@ run_elab do
         let env : Compiler.Meaning.Same.Env := {
           blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs]
           tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
-        ((Compiler.Meaning.Same.same g.mvarId!).run env).run' {}
+        ((run g.mvarId!).run env).run' {}
         Lean.Meta.check (← Lean.instantiateMVars g)
         if (← Lean.instantiateMVars g).hasExprMVar then throwError "goals are left"
+
+run_elab amongOthers ``standingTest fun g => Compiler.Meaning.Same.same g
+
+/-! Two facts that contradict each other, one written with an `if` on a condition that a join has kept something about,
+in a context as above. -/
+
+-- The name `implied` is what says that a join has kept the hypothesis.
+set_option linter.unusedVariables false in
+theorem twoWritings (a m x y p q : UInt64)
+    (implied : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) → m = 5)
+    (_one : 7 ≤ x + (if 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) then 5 else m))
+    (_two : ¬7 ≤ x + m) : False := by
+  by_cases h : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y)
+  · simp only [h, implied h, ite_true] at _one _two
+    exact _two _one
+  · simp only [h, ite_false] at _one
+    exact _two _one
+
+run_elab amongOthers ``twoWritings fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
 -- One jump has 7, the other 7 where its own word `w` is 0 and `eitherWord false w 5` otherwise. Both pass `false` for
 -- the flag `f`, and 0 and `w` for `y`. The value has `y` for `w`, but not `f` for the constant `false`, which is there
