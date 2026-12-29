@@ -1373,23 +1373,6 @@ def amongOthers (name : Lean.Name) (run : Lean.MVarId → Compiler.Meaning.Same.
 
 run_elab amongOthers ``standingTest fun g => Compiler.Meaning.Same.same g
 
-/-! Two facts that contradict each other, one written with an `if` on a condition that a join has kept something about,
-in a context as above. -/
-
--- The name `implied` is what says that a join has kept the hypothesis.
-set_option linter.unusedVariables false in
-theorem twoWritings (a m x y p q : UInt64)
-    (implied : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) → m = 5)
-    (_one : 7 ≤ x + (if 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) then 5 else m))
-    (_two : ¬7 ≤ x + m) : False := by
-  by_cases h : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y)
-  · simp only [h, implied h, ite_true] at _one _two
-    exact _two _one
-  · simp only [h, ite_false] at _one
-    exact _two _one
-
-run_elab amongOthers ``twoWritings fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
-
 /-! Two opposite facts, where one has a variable and the other its value written out: a minimum of three with its `if`s
 at other places. No split is allowed, so only proving the two writings equal closes this. -/
 

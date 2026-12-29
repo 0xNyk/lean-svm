@@ -1775,19 +1775,6 @@ def boundedByEachOther (known : Array Fact) : MetaM (Array (Expr × Expr × Expr
     if (a.find? (· == b)).isSome then out := out.push (a, b, same) else out := out.push (b, a, ← mkEqSymm same)
   return out
 
-/-- A condition that a join has kept something about, not known to hold or not, with an `if` on it in what is known. -/
-def undecidedPremise? : SameM (Option (Expr × Expr)) := do
-  let premises := (← getLCtx).decls.toList.filterMap id |>.filterMap fun d =>
-    if d.userName.eraseMacroScopes == impliedName && d.type.isForall then some d.type.bindingDomain! else none
-  if premises.isEmpty then return none
-  let facts ← conditions
-  for c in premises do
-    if facts.any fun f => f.cond == c || f.cond.not? == some c || c.not? == some f.cond then continue
-    for f in facts do
-      let test (e : Expr) : Bool := e.isAppOfArity ``ite 5 && e.getArg! 1 == c
-      if let some i := f.cond.find? test then return some (c, i.getArg! 2)
-  return none
-
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
@@ -2029,7 +2016,7 @@ partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.w
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
-partial def closeOrFail (g : MVarId) (splits := 4) (premises := true) : SameM Unit := g.withContext do
+partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   if let some wrong ← opposite? then
     learn wrong
@@ -2040,26 +2027,6 @@ partial def closeOrFail (g : MVarId) (splits := 4) (premises := true) : SameM Un
     let some wrong := wrong | return ← withZero g u h splits
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
-  -- One fact can be written with an `if` that another does not have, on a condition that a join has kept something
-  -- about: the split is on that condition.
-  -- One premise is split on: with more, premises that do not matter multiply the cases.
-  if splits > 0 && premises then
-    if let some (c, inst) ← undecidedPremise? then
-      -- What needs no split is tried first: a premise can be about something else altogether.
-      let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
-      let s ← Tactic.saveState
-      if ← tryCatchRuntimeEx (do closeOrFailAs false m 0; return true) fun _ => return false then
-        let wrong ← instantiateMVars (mkMVar m)
-        learn wrong
-        return ← g.assign (← mkFalseElim (← g.getType) wrong)
-      s.restore
-      let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
-        let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
-        closeOrFail m.mvarId! (splits - 1) (premises := false)
-        mkLambdaFVars #[h] m
-      let yes ← branch c
-      let no ← branch (mkNot c)
-      return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
   try closeOrFailAs false m splits
