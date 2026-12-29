@@ -472,7 +472,7 @@ structure State where
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
   /-- What `withDecided` has made of a jump, by the variables of its goal, its source and the proofs of its facts. A
-  join asks again for each of the jumps at every level. -/
+  join asks again for each of the jumps at every level. Emptied after the outermost join. -/
   jumpDecided : Std.HashMap (Array FVarId × Expr × Array Expr) (Array Fact × Option Simp.Result) := {}
   /-- What has been found to be contradictory, by the last of its statements. -/
   learned : Std.HashMap Expr (Array Learned) := {}
@@ -4080,6 +4080,8 @@ elab_rules : tactic
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← Same.withRoom (Same.join jumps)
+        -- Of use within one join and its levels only, and it keeps sources and proofs.
+        modify fun s => { s with jumpDecided := {} }
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
