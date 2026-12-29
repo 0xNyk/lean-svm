@@ -1629,8 +1629,9 @@ def writtenAsKnown (known : Array Fact) (f : Fact) : SameM Fact := do
   let c ← out.mkEqTrans (← settle known out.expr)
   return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
 
-/-- The proof that two words are the same number by what is known. -/
-partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM (Option Expr) := do
+/-- The proof that two words are the same number by what is known. With `reduce`, what is left of them in a branch is
+reduced: a word less itself is 0 there, which the numbers do not see. -/
+partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) (reduce := false) : SameM (Option Expr) := do
   if a == b then return some (← mkEqRefl a)
   if let some (c, inst) := innerCondition? a <|> innerCondition? b then
     let splits + 1 := splits | return none
@@ -1639,9 +1640,12 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
       let f ← factOf c h positive
       if let some wrong ← wrongNumbers? (known.push f) then
         return some (← mkLambdaFVars #[h] (← mkFalseElim (← mkEq a b) wrong))
-      let a' ← takeBranches #[f] a
-      let b' ← takeBranches #[f] b
-      let some p ← sameNumber? (known.push f) a'.expr b'.expr splits | return none
+      let under (e : Expr) : SameM Simp.Result := do
+        let r ← takeBranches #[f] e
+        if reduce then r.mkEqTrans (← normal r.expr) else return r
+      let a' ← under a
+      let b' ← under b
+      let some p ← sameNumber? (known.push f) a'.expr b'.expr splits reduce | return none
       return some (← mkLambdaFVars #[h] (← mkEqTrans (← a'.getProof) (← mkEqTrans p (← mkEqSymm (← b'.getProof)))))
     let some yes ← branch true | return none
     let some no ← branch false | return none
@@ -1786,10 +1790,66 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
+/-- Where `a` and `b` differ, followed down while they differ in one operand only and not into an `if`. -/
+partial def oneDifference (a b : Expr) : Expr × Expr :=
+  if a.isApp && b.isApp && !a.isAppOf ``ite && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
+    match (a.getAppArgs.zip b.getAppArgs).filter fun (x, y) => x != y with
+    | #[(x, y)] => oneDifference x y
+    | _ => (a, b)
+  else (a, b)
+
+/-- `u` written with the names that `w` has: a name that `w` does not have stands for its value, and a value that has a
+name in `w` stands as that name. -/
+def inNamesOf (w u : Expr) : MetaM Simp.Result := do
+  let wanted := (collectFVars {} w).fvarSet
+  let mut unfold : Std.HashMap FVarId (Expr × Expr) := {}
+  let mut fold : Array (Expr × Expr × Expr) := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x@(.fvar id)) := (← instantiateMVars d.type).eq? | continue
+    if wanted.contains id then fold := fold.push (v, x, d.toExpr)
+    else unless unfold.contains id do unfold := unfold.insert id (v, ← mkEqSymm d.toExpr)
+  let mut out : Simp.Result := { expr := u }
+  -- A value can use names that stand for values in turn.
+  for _ in [0:32] do
+    out ← out.mkEqTrans (← replaceBy fold out.expr)
+    let some (y, v, h) := (collectFVars {} out.expr).fvarIds.findSome? fun y =>
+        unfold[y]?.map fun (v, h) => (y, v, h) | break
+    out ← out.mkEqTrans (← replaceBy #[(.fvar y, v, h)] out.expr)
+  return out
+
+/-- The proof of `False` from two facts that deny each other except for one word, which one writes by its name and the
+other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`. Only the tests in that word are split on. Once all
+values are put in, as `closeOrFailAs` does, the splits can go to tests of words that both facts only mention. -/
+def deniedByName? : SameM (Option Expr) := do
+  let facts ← conditions
+  for no in facts do
+    if no.holds then continue
+    for yes in facts do
+      unless yes.holds && yes.cond != no.cond && yes.cond.getAppFn == no.cond.getAppFn do continue
+      let (u, w) := oneDifference no.cond yes.cond
+      unless u.isFVar && (w.find? (·.isAppOf ``ite)).isSome do continue
+      unless ← isWord u do continue
+      let written ← inNamesOf w u
+      -- What says the same is computed from the same words.
+      let wanted := (collectFVars {} w).fvarSet
+      if written.expr == u || (collectFVars {} written.expr).fvarIds.any (!wanted.contains ·) then continue
+      let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
+        | continue
+      let motive ← kabstract no.cond u
+      unless motive.instantiate1 w == yes.cond do continue
+      let motive := Expr.lam `z (← inferType u) motive .default
+      let conds ← mkCongrArg motive (← mkEqTrans (← written.getProof) same)
+      return some (← mkEqMPR (← mkEqTrans (← mkEqTrans (← mkEqSymm no.proof) conds) yes.proof) (mkConst ``True.intro))
+  return none
+
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
 def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
+  if let some wrong ← deniedByName? then
+    learn wrong
+    return ← g.assign (← mkFalseElim (← g.getType) wrong)
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
   try closeOrFailAs false m splits

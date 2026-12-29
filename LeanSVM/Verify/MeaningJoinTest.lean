@@ -1103,4 +1103,27 @@ run_meta do
     unless out.expr == r do throwError "not computed: {out.expr}"
     Lean.Meta.check (← out.getProof)
 
+-- The names `value` are what says which word a name stands for.
+set_option linter.unusedVariables false in
+/-- The smallest of three, once through names and once with its tests, under one sum that is said to fit and not to
+fit. The words the three come from have tests of their own, which say nothing. -/
+example (a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
+    (a23 a32 a20 a7 a13 x6 x5 x x2 x1 : UInt64)
+    (value : (if a71 = 0 then 0 else 1) = a23)
+    (value : (if a35 ≤ a33 then a35 else a33) = a32)
+    (value : a73 - a32 = a20)
+    (value : (if a23 = 0 then a82 else a20) = a7)
+    (value : (if a15 = 18446744073709551615 then a15 else if a15 * 10000000000 = a16 * a14 then a15 else a15 + 1) = a13)
+    (value : (if a13 - a9 ≤ a7 then a13 - a9 else a7) = x6)
+    (value : (if x6 ≤ a107 then x6 else a107) = x5)
+    (value : a13 - a9 - x6 = x)
+    (value : a107 - x5 = x2)
+    (value : (if x ≤ x2 then x else x2) = x1)
+    (_no : ¬a3 ≤ a3 + (x - x1))
+    (_yes : a3 ≤ a3 + (x - if a13 - a9 ≤ a7 then 0 else
+      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
+      else a107 - (if a7 ≤ a107 then a7 else a107))) :
+    (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
