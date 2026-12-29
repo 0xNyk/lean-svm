@@ -3575,11 +3575,11 @@ def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
   let (known, settled) ← match (← get).jumpDecided[key]? with
     | some found => pure found
     | none =>
-      -- Under less than the whole limit of `byWords?` a "no" is not to be kept.
-      let short := (← heartbeatsLeft).any (· < 200 * 1000 * 1000)
       let known ← knownFor j.known j.source.expr
       let settled ← if known.size == j.known.size then pure none else some <$> settle known j.source.expr
-      unless short do modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
+      -- Under less than the whole limit of `byWords?` a "no" is not to be kept. The room only gets smaller, so what is
+      -- left now says it for all that was asked.
+      unless (← heartbeatsLeft).any (· < 200 * 1000 * 1000) do modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
       pure (known, settled)
   let some r := settled | return j
   return { j with known, source := ← j.source.mkEqTrans r }
