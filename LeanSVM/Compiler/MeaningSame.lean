@@ -1942,7 +1942,7 @@ partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.w
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
-partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
+partial def closeOrFail (g : MVarId) (splits := 4) (premises := true) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   -- A product test can show that one of two differences is 0. That is looked for before the splits, which can take
   -- all there is where a large test of the other one has to be decided by them.
@@ -1952,11 +1952,20 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
   -- One fact can be written with an `if` that another does not have, on a condition that a join has kept something
   -- about: the split is on that condition.
-  if splits > 0 then
+  -- One premise is split on: with more, premises that do not matter multiply the cases.
+  if splits > 0 && premises then
     if let some (c, inst) ← undecidedPremise? then
+      -- What needs no split is tried first: a premise can be about something else altogether.
+      let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
+      let s ← Tactic.saveState
+      if ← tryCatchRuntimeEx (do closeOrFailAs false m 0; return true) fun _ => return false then
+        let wrong ← instantiateMVars (mkMVar m)
+        learn wrong
+        return ← g.assign (← mkFalseElim (← g.getType) wrong)
+      s.restore
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
         let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
-        closeOrFail m.mvarId! (splits - 1)
+        closeOrFail m.mvarId! (splits - 1) (premises := false)
         mkLambdaFVars #[h] m
       let yes ← branch c
       let no ← branch (mkNot c)
