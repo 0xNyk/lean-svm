@@ -3879,11 +3879,21 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     -- A group that ran out of room would do so again in every attempt with all of the jumps.
     if (← get).gaveUp != gaveUp then return some (jumps.map (·.goal))
     return none
+  -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
+  -- A value that only some of them pass would lose what it has to do with the source.
+  let bySource (jumps : Array Jump) := groupedBy (fun j => j.goal.withContext do
+    let plain (e : Expr) : MetaM Expr := do
+      return (← byCommon common (← instantiateMVars e)).expr
+    return #[← plain (← sides j.goal).1, ← plain j.source.expr]) jumps
   -- Some can be at the same place in the source and the others at another one: then only their sources are the same up
-  -- to the variables. An attempt with all of them would take minutes to be refused.
+  -- to the variables. Where these groups make nothing fewer, the attempts with all of the jumps would take minutes to be
+  -- refused: the jumps are left apart. With one group they are tried.
   if many then
     let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
     if let some gs ← joinedIn? byShape then return gs
+    if 1 < byShape.size then
+      if let some gs ← joinedIn? (← bySource jumps) then return gs
+      return jumps.map (·.goal)
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
@@ -3916,13 +3926,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
-  -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
-  -- A value that only some of them pass would lose what it has to do with the source.
-  let bySource ← groupedBy (fun j => j.goal.withContext do
-    let plain (e : Expr) : MetaM Expr := do
-      return (← byCommon common (← instantiateMVars e)).expr
-    return #[← plain (← sides j.goal).1, ← plain j.source.expr]) jumps
-  if let some gs ← joinedIn? bySource then return gs
+  if let some gs ← joinedIn? (← bySource jumps) then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := do
