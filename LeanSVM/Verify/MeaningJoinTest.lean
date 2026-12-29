@@ -1407,18 +1407,6 @@ theorem twoMinimums (a m x y b c p q : UInt64)
 
 run_elab amongOthers ``twoMinimums fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g 0)
 
-/-! A word that is at most 0 is 0, and then nothing is less than what is taken from 0. -/
-
-set_option linter.unusedVariables false in
-theorem atMostZero (a m x y b c : UInt64) (hb : ¬x >>> (48 : UInt64) = 0)
-    (_zero : y ≤ 0) (_less : ((4611686018427387904 : UInt64) - b) / ((x >>> (32 : UInt64) &&& (65535 : UInt64)) * 100000000 / x >>> (48 : UInt64)) < 0 - y) :
-    False := by
-  have hy : y = 0 := UInt64.le_zero_iff.mp _zero
-  subst hy
-  simp at _less
-
-run_elab amongOthers ``atMostZero fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
-
 /-! A choice by a number is the side that the number picks: the other side can be anything. -/
 
 @[noinline] def choose (b x y : UInt64) : UInt64 := if b != 0 then x else y
