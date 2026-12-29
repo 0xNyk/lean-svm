@@ -903,4 +903,34 @@ run_meta do
   let (ifs, stores) := (← timesIn ``costOnce ``storeCost ``ite, ← timesIn ``costOnce ``storeCost ``storeU64)
   unless ifs == 3 && stores == 2 do throwError "{ifs} tests and {stores} stores in the statement about storeCost"
 
+/-- The size is the sum `s` itself. -/
+def costOfAll (s a b n m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if 0 < s then storeCost s n 6 a b m p else SolanaM.fail 103
+
+/-- The size is the sum, or a part of it. -/
+def sumCosts (a b y n m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if halfOf a b ≤ y then costOfAll (a + b) a b n m p
+  else loadU64 p 32 >>= fun t =>
+    if 0 < t then storeCost t n (6 + y / 10) a b m p else SolanaM.fail 103
+
+/-- Both jumps pass the fee as their source has it, 6 and `6 + y / 10`, and that is one word of the statement. The one
+that passes the sum as the size has a name for it, where the other source has the sum. The statement has the source
+once, with the fee that is passed: three `if`s, one of them in the premise about the fee. -/
+theorem costOfSum (a b y n m : UInt64) (p : Ptr) : sumCosts a b y n m p = (do
+    let t ← if halfOf a b ≤ y then pure (a + b) else loadU64 p 32
+    if 0 < t then do
+      let v ← pure (if halfOf a b ≤ y then 6 else 6 + y / 10)
+      if n ≤ n + v then do
+        storeU64 p 8 t
+        if halfOf (n + v) (a + b) ≤ m then storeU64 p 0 (n + v) else SolanaM.fail 6
+      else SolanaM.fail 5
+    else SolanaM.fail 103) := by
+  svm_same [sumCosts, costOfAll, storeCost] [] []
+
+run_meta oneStatement ``costOfSum ``storeCost
+
+run_meta do
+  let (ifs, stores) := (← timesIn ``costOfSum ``storeCost ``ite, ← timesIn ``costOfSum ``storeCost ``storeU64)
+  unless ifs == 3 && stores == 2 do throwError "{ifs} tests and {stores} stores in the statement about storeCost"
+
 end LeanSVM.Verify.MeaningJoinTest
