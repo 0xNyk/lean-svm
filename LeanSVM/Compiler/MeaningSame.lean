@@ -446,6 +446,10 @@ structure State where
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
+/-- Whether `p` holds of a variable in `e`. `Expr.hasAnyFVar` looks at a shared part once for each use. -/
+def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
+  (e.find? fun x => x.isFVar && p x.fvarId!).isSome
+
 /-- Keeps what the proof `wrong` of `False` uses of the hypotheses here: the same statements exclude each other in
 every branch that has all of them. -/
 def learn (wrong : Expr) : SameM Unit := do
@@ -476,7 +480,7 @@ def learn (wrong : Expr) : SameM Unit := do
   for d in others do
     let type ← instantiateMVars d.type
     let value ← d.value?.mapM instantiateMVars
-    if hyps.any fun h => type.containsFVar h.fvarId! || value.any (·.containsFVar h.fvarId!) then return
+    if hyps.any fun h => (mentions (· == h.fvarId!) type) || value.any (mentions (· == h.fvarId!)) then return
   let some key := props.back? | return
   let proof ← mkLambdaFVars hyps wrong
   let entry : Learned := ⟨props, others.map (·.fvarId), proof.getUsedConstants, proof⟩
@@ -1283,10 +1287,6 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
   if let some h := r.proof? then proof ← mkEqTrans proof (← mkEqSymm h)
   g.assign proof
   return g'.mvarId!
-
-/-- Whether `p` holds of a variable in `e`. `Expr.hasAnyFVar` looks at a shared part once for each use. -/
-def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
-  (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
 /-- Whether what `f` says can change the form of `e`: one of the things it compares stands there. -/
 def concerns (f : Fact) (e : Expr) : Bool :=
@@ -3269,7 +3269,7 @@ def asPassed (jumps : Array Jump) (args : Array (Array Expr)) (rs : Array Simp.R
     let hasName ← (← getLCtx).anyM fun d => do
       unless d.userName.eraseMacroScopes == valueName do return false
       let some (_, _, x) := (← instantiateMVars d.type).eq? | return false
-      return x.isFVar && !isPassed x && r.expr.containsFVar x.fvarId!
+      return x.isFVar && !isPassed x && mentions (· == x.fvarId!) r.expr
     unless hasName do return #[]
     let (plain, _) ← namedValues common j.known
     words.filterMapM fun x => do
@@ -3773,7 +3773,7 @@ where
     let some a := args[i]? | k e vars from'
     let t := (← whnf (← inferType e)).bindingDomain!
     -- An instance is about the variable that its proposition became.
-    if kept i a && !t.hasAnyFVar (fun x => vars.any (·.fvarId! == x)) then go (.app e a) (i + 1) vars from'
+    if kept i a && !Same.mentions (fun x => vars.any (·.fvarId! == x)) t then go (.app e a) (i + 1) vars from'
     else withLocalDeclD `x t fun x => go (.app e x) (i + 1) (vars.push x) (from'.push a)
 
 -- Each goal counts for itself. A count that began above would hold all the blocks below too.
@@ -3789,7 +3789,7 @@ partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := withCurrHeartbeat
     for g' in goals do prove s g'
     return
   let e := t.appArg!
-  let ofOuter (x : Expr) : Bool := !x.hasAnyFVar fun v => !s.outer.contains v
+  let ofOuter (x : Expr) : Bool := !Same.mentions (!s.outer.contains ·) x
   -- What the code is does not depend on the values, so every argument becomes a variable and each block is proved
   -- once. Only what a code is computed from stays as it is, and of a code it is stated that it is not `0`.
   let args := e.getAppArgs
