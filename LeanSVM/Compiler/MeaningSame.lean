@@ -1976,7 +1976,22 @@ def opposite? : SameM (Option Expr) := do
     let found ← match (← get).sameAt[(u', w')]? with
       | some found => pure found
       | none =>
-        let found ← if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) fun _ => return none else pure none
+        -- With the variables of the two words as all that is in scope: what is found then holds at every place, and
+        -- not finding it says the same at every place.
+        let mut todo := (collectFVars {} (mkApp u' w')).fvarIds
+        let mut own : FVarIdHashSet := {}
+        while !todo.isEmpty do
+          let v := todo.back!
+          todo := todo.pop
+          if own.contains v then continue
+          own := own.insert v
+          let d ← v.getDecl
+          todo := todo ++ (collectFVars {} (← instantiateMVars d.type)).fvarIds
+          if let some value := d.value? then todo := todo ++ (collectFVars {} (← instantiateMVars value)).fvarIds
+        let lctx := (← getLCtx).foldl (init := ← getLCtx) fun lctx d =>
+          if own.contains d.fvarId then lctx else lctx.erase d.fvarId
+        let found ← withLCtx lctx #[] do
+          if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) fun _ => return none else pure none
         modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
         pure found
     let some proof := found | return none
