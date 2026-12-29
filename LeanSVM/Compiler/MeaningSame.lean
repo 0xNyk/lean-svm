@@ -1444,14 +1444,47 @@ def wrapped? (numbers : Array Expr) : MetaM (Option (Array Expr)) := do
   unless changed do return none
   return some (out ++ (← words.mapM fun w => mkAppM ``UInt64.toNat_lt #[w]))
 
+/-- `omega` counts nothing while it takes a variable out, and that can square the number of inequalities: with a hundred
+facts it can take all memory. A step that would add more than this is not done. -/
+def mostInequalities : Nat := 200
+
+/-- The elimination of `omega`, up to `mostInequalities` at a step. -/
+partial def eliminate (p : Omega.Problem) : Omega.OmegaM Omega.Problem := do
+  if !p.possible || p.isEmpty then return p
+  if (← Omega.Problem.fourierMotzkinSelect p.fourierMotzkinData).size > mostInequalities then
+    throwError "too many inequalities"
+  Core.checkMaxHeartbeats "svm_same"
+  let p ← p.fourierMotzkin
+  if p.possible then eliminate (← p.solveEqualities) else return p
+
+mutual
+
+/-- What `omega` does with `eliminate`: the proof of `False` from the facts of `m`. -/
+partial def contradiction (m : Omega.MetaProblem) : Omega.OmegaM Expr := do
+  let (m, _) ← m.processFacts
+  let p ← if m.problem.possible then eliminate (← m.problem.solveEqualities) else pure m.problem
+  if let some proof := p.proveFalse? then instantiateMVars (← proof) else contradictionInCases m
+
+/-- The same in both cases of the first disjunction that says something new. -/
+partial def contradictionInCases (m : Omega.MetaProblem) : Omega.OmegaM Expr := do
+  let h :: rest := m.disjunctions | throwError "no contradiction"
+  let_expr Or a b := ← whnfD (← inferType h) | throwError "no disjunction"
+  let inFirst? : Option Expr ← Omega.withoutModifyingState <| withLocalDeclD `h a fun h => do
+    let (m, new) ← Omega.MetaProblem.processFacts { m with facts := [h], disjunctions := rest }
+    if new == 0 then return none else return some (← mkLambdaFVars #[h] (← contradiction m))
+  let some inFirst := inFirst? | contradictionInCases { m with disjunctions := rest }
+  let inSecond ← withLocalDeclD `h b fun h => do
+    mkLambdaFVars #[h] (← contradiction { m with facts := [h], disjunctions := rest })
+  return mkApp6 (mkConst ``Or.elim) a b (mkConst ``False) h inFirst inSecond
+
+end
+
 /-- The proof that the facts contradict each other as numbers. With `wraps`, a sum or a difference that wraps is not
 left as a number that says nothing; that makes the arithmetic dear. -/
 def wrongNumbers? (facts : Array Fact) (wraps := false) : MetaM (Option Expr) := do
   let numbers ← facts.filterMapM orderFact?
   let closed? (numbers : Array Expr) : MetaM (Option Expr) := do
-    let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
-    let closed ← tryCatchRuntimeEx (do Omega.omega numbers.toList m.mvarId! {}; return true) fun _ => return false
-    if closed then return some (← instantiateMVars m) else return none
+    tryCatchRuntimeEx (some <$> Omega.OmegaM.run (contradiction { facts := numbers.toList }) {}) fun _ => return none
   if let some h ← closed? numbers then return some h
   unless wraps do return none
   let some numbers ← wrapped? numbers | return none

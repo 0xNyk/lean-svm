@@ -1031,4 +1031,12 @@ theorem restOnce (g k m c n : UInt64) (p : Ptr) : restPaths g k m c n p = (do
 
 run_meta oneStatement ``restOnce ``storeRest
 
+/-- Six sums compared with each other contradict nothing. That has to be said soon: `omega` alone goes on without end
+here and takes all memory. -/
+example (a b c d e f : UInt64) (_h0 : b + e ≤ a + f) (_h1 : a + d ≤ e + b) (_h2 : f + d ≤ b + a) (_h3 : d + a ≤ f + b)
+    (_h4 : e + a ≤ d + b) (_h5 : f + b ≤ a + e) (same : Unit → (SolanaM.fail 130 : SolanaM UInt64) = pure c) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure c := by
+  fail_if_success svm_same [] [] []
+  exact same ()
+
 end LeanSVM.Verify.MeaningJoinTest
