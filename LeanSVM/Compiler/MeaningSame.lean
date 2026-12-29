@@ -348,6 +348,15 @@ theorem default8 : (default : UInt8) = 0 := rfl
 theorem max64 (a b : UInt64) : max a b = if a ≤ b then b else a := rfl
 theorem min64 (a b : UInt64) : min a b = if a ≤ b then a else b := rfl
 
+theorem or_known_left (a b : Prop) (h : a = True) : (a ∨ b) = True := by
+  simp [h]
+
+theorem or_known_right (a b : Prop) (h : b = True) : (a ∨ b) = True := by
+  simp [h]
+
+theorem or_known_false (a b : Prop) (ha : a = False) (hb : b = False) : (a ∨ b) = False := by
+  simp [ha, hb]
+
 theorem ite_known_true {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c = True) : (if c then x else y) = x :=
   ite_eq_left (of_eq_true h)
 
@@ -870,9 +879,21 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       | (``GE.ge, #[α, i, a, b]) => mkApp4 (.const ``LE.le c.getAppFn.constLevels!) α i b a
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
-    let some f := conds[c]? | return none
-    let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
-    return some (f.holds, h)
+    let said (f : Fact) : MetaM Expr := do
+      mkExpectedTypeHint f.proof (← mkEq f.cond (mkConst (if f.holds then ``True else ``False)))
+    if let some f := conds[c]? then
+      let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
+      return some (f.holds, h)
+    -- The compiled code tests the two sides of an `or` one after the other, so only they are known.
+    let .app (.app (.const ``Or _) a) b := c | return none
+    match conds[a]?, conds[b]? with
+    | some f, some g =>
+      if f.holds then return some (true, ← app ``or_known_left #[a, b, ← said f])
+      if g.holds then return some (true, ← app ``or_known_right #[a, b, ← said g])
+      return some (false, ← app ``or_known_false #[a, b, ← said f, ← said g])
+    | some f, none => if f.holds then return some (true, ← app ``or_known_left #[a, b, ← said f]) else return none
+    | none, some g => if g.holds then return some (true, ← app ``or_known_right #[a, b, ← said g]) else return none
+    | none, none => return none
   -- Nothing is known about a value that is bound further in. So most of what follows is not entered, which can be
   -- too deep for Lean.
   let concerned (e : Expr) : Bool := (e.find? fun e =>
