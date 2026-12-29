@@ -1819,15 +1819,16 @@ def inNamesOf (w u : Expr) : MetaM Simp.Result := do
   return out
 
 /-- The proof of `False` from two facts that deny each other except for one word, which one writes by its name and the
-other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`. Only the tests in that word are split on. Once all
-values are put in, as `closeOrFailAs` does, the splits can go to tests of words that both facts only mention. -/
+other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`, or the same with the other one denied. Only the tests
+in that word are split on. Once all values are put in, as `closeOrFailAs` does, the splits can go to tests of words
+that both facts only mention. -/
 def deniedByName? : SameM (Option Expr) := do
   let facts ← conditions
-  for no in facts do
-    if no.holds then continue
-    for yes in facts do
-      unless yes.holds && yes.cond != no.cond && yes.cond.getAppFn == no.cond.getAppFn do continue
-      let (u, w) := oneDifference no.cond yes.cond
+  for named in facts do
+    for computed in facts do
+      unless named.holds != computed.holds && named.cond != computed.cond &&
+        named.cond.getAppFn == computed.cond.getAppFn do continue
+      let (u, w) := oneDifference named.cond computed.cond
       unless u.isFVar && (w.find? (·.isAppOf ``ite)).isSome do continue
       unless ← isWord u do continue
       let written ← inNamesOf w u
@@ -1836,11 +1837,13 @@ def deniedByName? : SameM (Option Expr) := do
       if written.expr == u || (collectFVars {} written.expr).fvarIds.any (!wanted.contains ·) then continue
       let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
         | continue
-      let motive ← kabstract no.cond u
-      unless motive.instantiate1 w == yes.cond do continue
+      let motive ← kabstract named.cond u
+      unless motive.instantiate1 w == computed.cond do continue
       let motive := Expr.lam `z (← inferType u) motive .default
       let conds ← mkCongrArg motive (← mkEqTrans (← written.getProof) same)
-      return some (← mkEqMPR (← mkEqTrans (← mkEqTrans (← mkEqSymm no.proof) conds) yes.proof) (mkConst ``True.intro))
+      let impossible ← mkEqTrans (← mkEqTrans (← mkEqSymm named.proof) conds) computed.proof
+      let trivial := mkConst ``True.intro
+      return some (← if named.holds then mkEqMP impossible trivial else mkEqMPR impossible trivial)
   return none
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
