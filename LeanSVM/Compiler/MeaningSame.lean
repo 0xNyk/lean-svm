@@ -3960,6 +3960,9 @@ elab_rules : tactic
       -- An error says in which block it is.
       let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
           let some d := env.find? n | throwError "svm_same: {n}"
+          -- Lean's caches are about the terms of the statements before this one, and by far most of what a long
+          -- function holds: without this the memory grows with each statement.
+          modifyThe Meta.State fun s => { s with cache := {} }
           let g ← Same.withVariables g
           g.withContext do
             let (l, r) ← Same.sides g
