@@ -1390,6 +1390,23 @@ theorem twoWritings (a m x y p q : UInt64)
 
 run_elab amongOthers ``twoWritings fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! Two opposite facts, where one has a variable and the other its value written out: a minimum of three with its `if`s
+at other places. No split is allowed, so only proving the two writings equal closes this. -/
+
+set_option linter.unusedVariables false in
+theorem twoMinimums (a m x y b c p q : UInt64)
+    (value : (if a ≤ b then if a ≤ c then a else c else if b ≤ c then b else c) = m)
+    (_one : y ≤ p + (q - if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c))
+    (_two : ¬y ≤ p + (q - m)) : False := by
+  subst value
+  by_cases h : a ≤ b
+  · simp only [h, ite_true] at _one _two
+    exact _two _one
+  · simp only [h, ite_false] at _one _two
+    exact _two _one
+
+run_elab amongOthers ``twoMinimums fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g 0)
+
 -- One jump has 7, the other 7 where its own word `w` is 0 and `eitherWord false w 5` otherwise. Both pass `false` for
 -- the flag `f`, and 0 and `w` for `y`. The value has `y` for `w`, but not `f` for the constant `false`, which is there
 -- for another reason.

@@ -476,6 +476,9 @@ structure State where
   /-- What `withDecided` has made of a jump, by the variables of its goal, its source and the proofs of its facts. A
   join asks again for each of the jumps at every level. Emptied after the outermost join. -/
   jumpDecided : Std.HashMap (Array FVarId × Expr × Array Expr) (Array Fact × Option Simp.Result) := {}
+  /-- Whether two words that two opposite facts have at one place are equal, with the proof. The same words come back
+  at many places that cannot be reached. -/
+  sameAt : Std.HashMap (Expr × Expr) (Option Expr) := {}
   /-- What has been found to be contradictory, by the last of its statements. -/
   learned : Std.HashMap Expr (Array Learned) := {}
 
@@ -1938,6 +1941,63 @@ def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) :=
       first := first <|> some (u, zeroed, none)
   return first
 
+/-- The places where `a` and `b` differ, at most three of them: a variable or an `if` on one side, under the same
+functions otherwise. -/
+partial def differences? (a b : Expr) (found : Array (Expr × Expr)) : Option (Array (Expr × Expr)) :=
+  if a == b then some found
+  else if a.isApp && b.isApp && !a.isAppOf ``ite && !b.isAppOf ``ite && a.getAppNumArgs == b.getAppNumArgs
+      && a.getAppFn == b.getAppFn then
+    a.getAppArgs.zip b.getAppArgs |>.foldl (fun found (x, y) => found.bind (differences? x y)) (some found)
+  else if found.contains (a, b) then some found
+  else if found.size < 3 && (a.isFVar || a.isAppOf ``ite || b.isFVar || b.isAppOf ``ite) then some (found.push (a, b))
+  else none
+
+/-- `a = b`, from the proofs for the places where they differ. -/
+partial def alongDifferences (a b : Expr) (at' : Std.HashMap (Expr × Expr) Expr) : MetaM Expr := do
+  if a == b then return ← mkEqRefl a
+  if let some h := at'[(a, b)]? then return h
+  mkCongr (← alongDifferences a.appFn! b.appFn! at') (← alongDifferences a.appArg! b.appArg! at')
+
+/-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
+can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
+they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
+holds wherever they are. -/
+def opposite? : SameM (Option Expr) := do
+  let facts ← conditions
+  let mut values : Std.HashMap Expr (Expr × Expr) := {}
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    if x.isFVar then values := values.insert x (v, d.toExpr)
+  -- `u = w`, where a variable stands for its value.
+  let equal? (u w : Expr) : SameM (Option Expr) := do
+    let (u', before) := match values[u]? with | some (v, h) => (v, some h) | none => (u, none)
+    let (w', after) := match values[w]? with | some (v, h) => (v, some h) | none => (w, none)
+    let found ← match (← get).sameAt[(u', w')]? with
+      | some found => pure found
+      | none =>
+        let found ← if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) fun _ => return none else pure none
+        modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
+        pure found
+    let some proof := found | return none
+    let mut h := proof
+    if let some before := before then h ← mkEqTrans (← mkEqSymm before) h
+    if let some after := after then h ← mkEqTrans h after
+    return some h
+  for no in facts do
+    if no.holds then continue
+    for yes in facts do
+      unless yes.holds && yes.cond.getAppFn == no.cond.getAppFn do continue
+      let some places := differences? no.cond yes.cond #[] | continue
+      let mut proofs : Std.HashMap (Expr × Expr) Expr := {}
+      for (u, w) in places do
+        let some h ← equal? u w | break
+        proofs := proofs.insert (u, w) h
+      unless proofs.size == places.size do continue
+      let same ← alongDifferences no.cond yes.cond proofs
+      return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
+  return none
+
 mutual
 
 /-- `closeOrFail` with 0 put in for the word `u`, which `h` shows to be 0. -/
@@ -1949,6 +2009,9 @@ partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.w
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) (premises := true) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
+  if let some wrong ← opposite? then
+    learn wrong
+    return ← g.assign (← mkFalseElim (← g.getType) wrong)
   -- A product test can show that one of two differences is 0. That is looked for before the splits, which can take
   -- all there is where a large test of the other one has to be decided by them.
   if let some (u, h, wrong) ← zeroWord? (stated := false) then
