@@ -860,4 +860,47 @@ run_meta do
     check (← r.getProof)
     if r.expr.getUsedConstants.contains ``above then throwError "{r.expr}"
 
+/-- How often `c` stands in what the theorems about the block `b` in the proof of `t` say. -/
+partial def timesIn (t b c : Lean.Name) : Lean.MetaM Nat := do
+  let rec count : Lean.Expr → Nat
+    | .const n _ => if n == c then 1 else 0
+    | .app f a => count f + count a
+    | .lam _ t e _ | .forallE _ t e _ => count t + count e
+    | .letE _ t v e _ => count t + count v + count e
+    | .mdata _ e | .proj _ _ e => count e
+    | _ => 0
+  return (← Lean.getEnv).constants.map₂.foldl (init := 0) fun out n i =>
+    if n != t && t.isPrefixOf n && i.type.getUsedConstants.contains b then out + count i.type else out
+
+/-- Kept as it is on both sides. -/
+@[irreducible] def halfOf (a b : UInt64) : UInt64 := (a + b) / 2
+
+/-- Checks what it costs with the fee `v`, and stores it with the size `t` and the sum. -/
+def storeCost (t n v a b m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if n ≤ n + v then do
+    storeU64 p 8 t
+    if halfOf (n + v) (a + b) ≤ m then storeU64 p 0 (n + v) else SolanaM.fail 6
+  else SolanaM.fail 5
+
+def costPaths (a b y n m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if halfOf a b ≤ y then storeCost a n 6 a b m p
+  else loadU64 p 32 >>= fun t => storeCost t n (6 + y / 10) a b m p
+
+/-- Both jumps pass the fee as their source has it, 6 and `6 + y / 10`, and that is one word of the statement:
+it has the two `if`s of the block and one in the premise about the fee. -/
+theorem costOnce (a b y n m : UInt64) (p : Ptr) : costPaths a b y n m p = (do
+    let t ← if halfOf a b ≤ y then pure a else loadU64 p 32
+    let v ← pure (if halfOf a b ≤ y then 6 else 6 + y / 10)
+    if n ≤ n + v then do
+      storeU64 p 8 t
+      if halfOf (n + v) (a + b) ≤ m then storeU64 p 0 (n + v) else SolanaM.fail 6
+    else SolanaM.fail 5) := by
+  svm_same [costPaths, storeCost] [] []
+
+run_meta oneStatement ``costOnce ``storeCost
+
+run_meta do
+  let (ifs, stores) := (← timesIn ``costOnce ``storeCost ``ite, ← timesIn ``costOnce ``storeCost ``storeU64)
+  unless ifs == 3 && stores == 2 do throwError "{ifs} tests and {stores} stores in the statement about storeCost"
+
 end LeanSVM.Verify.MeaningJoinTest

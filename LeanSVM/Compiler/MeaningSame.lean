@@ -3048,7 +3048,8 @@ has what the jumps pass. Each tuple of parts is looked at once: a source has the
 partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
     StateM (Std.HashMap (Array Expr) (Array Expr)) (Array Expr) := do
   let some e := es[0]? | return es
-  if es.all (· == e) then return es
+  -- What the jumps pass as it stands is the statement's variable already.
+  if es.all (· == e) || passed.contains es then return es
   if let some done := (← get)[es]? then return done
   let sum? (e : Expr) : Bool :=
     (e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HOr.hOr 6) && (e.getArg! 0).isConstOf ``UInt64
