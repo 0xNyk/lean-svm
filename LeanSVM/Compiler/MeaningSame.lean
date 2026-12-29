@@ -1865,7 +1865,7 @@ ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` i
 word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0.
 
 The result is the word, the proof that it is 0 and, where another product test shows that same word not to be 0, the
-proof of `False`. With `stated` the facts that say `u = 0` themselves count too. -/
+proof of `False`. With `stated` the facts that say it themselves count too: `u = 0`, `u ≤ 0` and `¬0 < u`. -/
 def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) := do
   let zero ← mkNumeral (mkConst ``UInt64) 0
   let word (e : Expr) : MetaM Bool := return e.isFVar && (← inferType e).isConstOf ``UInt64
@@ -1876,6 +1876,14 @@ def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) :=
       let some (_, a, b) := f.cond.eq? | continue
       if b.nat? == some 0 then
         if ← word a then return some (a, ← mkOfEqTrue f.proof, none)
+    for f in facts do
+      let some (t, _, a, b) := f.cond.app4? (if f.holds then ``LE.le else ``LT.lt) | continue
+      let (u, v) := if f.holds then (a, b) else (b, a)
+      unless t.isConstOf ``UInt64 && v.nat? == some 0 do continue
+      unless ← word u do continue
+      let atMost ← if f.holds then mkOfEqTrue f.proof
+        else mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.not_lt #[zero, u], ← mkOfEqFalse f.proof]
+      return some (u, ← mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.le_zero_iff #[u], atMost], none)
   -- The words that are not 0.
   let mut nonzero : Std.HashMap Expr Expr := {}
   for f in facts do
