@@ -2098,11 +2098,27 @@ where
         (a.getAppArgs.zip b.getAppArgs).foldl (fun s (a, b) => go a b s) s
       else (s.1, s.2.push (a, b))
 
+/-- The side that `e` is, where `e` applies a definition that is an `if` and a number among the arguments decides it.
+The other side can be anything, so the two are not to be compared part by part. -/
+def chosenByNumber? (e : Expr) : MetaM (Option Expr) := do
+  unless e.getAppFn.isConst && e.getAppArgs.any (·.nat?.isSome) do return none
+  let some e' ← unfoldDefinition? e | return none
+  let e' := e'.headBeta
+  unless e'.isAppOfArity ``ite 5 do return none
+  let decided ← withDefault <| whnf (mkApp2 (mkConst ``Decidable.decide) (e'.getArg! 1) (e'.getArg! 2))
+  if decided.isConstOf ``Bool.true then return some (e'.getArg! 3)
+  if decided.isConstOf ``Bool.false then return some (e'.getArg! 4)
+  return none
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
   let (l, r) ← sides g
   if ← withReducible <| isDefEq l r then g.assign (← mkEqRefl l); return
+  let chosen ← chosenByNumber? l
+  let chosen' ← chosenByNumber? r
+  if chosen.isSome || chosen'.isSome then
+    return ← same (← g.replaceTargetDefEq (← mkEq (chosen.getD l) (chosen'.getD r))) asWritten
   let inner? (e : Expr) : Bool := (innerCondition? e).isSome
   -- Splits on the condition of the `if` `i`.
   let splitOn (i : Expr) : SameM Unit := do

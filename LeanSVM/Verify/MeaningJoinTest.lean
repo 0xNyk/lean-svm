@@ -1419,6 +1419,16 @@ theorem atMostZero (a m x y b c : UInt64) (hb : ¬x >>> (48 : UInt64) = 0)
 
 run_elab amongOthers ``atMostZero fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! A choice by a number is the side that the number picks: the other side can be anything. -/
+
+@[noinline] def choose (b x y : UInt64) : UInt64 := if b != 0 then x else y
+
+set_option linter.unusedVariables false in
+theorem chosenByNumber (a m x y u v : UInt64) :
+    UInt64.toNat (a + choose 0 u x) = UInt64.toNat (a + choose 0 (v - (v - y)) x) := rfl
+
+run_elab amongOthers ``chosenByNumber fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.same g)
+
 -- One jump has 7, the other 7 where its own word `w` is 0 and `eitherWord false w 5` otherwise. Both pass `false` for
 -- the flag `f`, and 0 and `w` for `y`. The value has `y` for `w`, but not `f` for the constant `false`, which is there
 -- for another reason.
