@@ -3715,9 +3715,30 @@ def checkBudget : SameM Unit := do
   if env.allJoins && env.deadline < (← IO.getNumHeartbeats) then
     throwError "svm_same: the attempt with all joins has used up its budget"
 
+/-- `e` with the same constant for every variable. -/
+def withoutVariables (e : Expr) : Expr :=
+  e.replace fun t => if t.isFVar then some (mkConst ``Unit.unit) else none
+
+/-- From this many jumps on, those at the same place in the source are joined first. A statement about them can lose
+what only some of them know, so fewer are tried all together, which costs little. The largest join of the programs that
+are proved has 20 jumps. Core's two longest functions have some of 27 to 36, where that attempt takes minutes and is
+refused, and they came out as almost as many statements (lean-svm#173). -/
+def manyJumps : Nat := 24
+
+/-- The jumps in groups with the same `key`. -/
+def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (Array (Array Jump)) := do
+  let mut groups : Array (Array Expr × Array Jump) := #[]
+  for j in jumps do
+    let k ← key j
+    match groups.findIdx? (·.1 == k) with
+    | some i => groups := groups.modify i fun (k, js) => (k, js.push j)
+    | none => groups := groups.push (k, #[j])
+  return groups.map (·.2)
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
-what the ones before it cost is not taken from it. -/
-partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
+what the ones before it cost is not taken from it. With `many`, those at the same place in the source are joined first,
+and so are the statements that come out of them: there are few of these, but they are still about all of the jumps. -/
+partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) : SameM (Array MVarId) := do
   checkBudget
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
   let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
@@ -3780,6 +3801,22 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | none => false
       let r ← takeBranches flags (← sides j.goal).2
       r.mkEqTrans (← withWords common j r.expr (onlyNames := true))).getD (jumps.map (·.goal))
+  -- The jumps in groups, and what comes out of each with the others, if there are fewer then.
+  let joinedIn? (groups : Array (Array Jump)) : SameM (Option (Array MVarId)) := do
+    unless 1 < groups.size && groups.size < jumps.size do return none
+    let before ← getMCtx
+    let gs ← groups.flatMapM fun js => withRoom do
+      if js.size < 2 then return js.map (·.goal) else (← join js many).mapM fun g => return (← g.intros).2
+    if gs.size < jumps.size then
+      return some (← withRoom do join (← gs.mapM jumpOf) many)
+    -- They are as many as before, and may only be written another way: the jumps are taken as they were.
+    setMCtx before
+    return none
+  -- Some can be at the same place in the source and the others at another one: then only their sources are the same up
+  -- to the variables. An attempt with all of them would take minutes to be refused.
+  if many then
+    let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
+    if let some gs ← joinedIn? byShape then return gs
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
@@ -3814,24 +3851,15 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         return rewritten[i]?.getD j.source then return gs
   -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
   -- A value that only some of them pass would lose what it has to do with the source.
-  let mut groups : Array (Expr × Expr × Array Jump) := #[]
-  for j in jumps do
-    let (l, r) ← j.goal.withContext do
-      let plain (e : Expr) : MetaM Expr := do
-        return (← byCommon common (← instantiateMVars e)).expr
-      return (← plain (← sides j.goal).1, ← plain j.source.expr)
-    match groups.findIdx? fun (l', r', _) => l == l' && r == r' with
-    | some i => groups := groups.modify i fun (l, r, js) => (l, r, js.push j)
-    | none => groups := groups.push (l, r, #[j])
-  if 1 < groups.size && groups.size < jumps.size then
-    let gs ← groups.flatMapM fun (_, _, js) => withRoom do
-      if js.size < 2 then return js.map (·.goal) else (← join js).mapM fun g => return (← g.intros).2
-    if gs.size < jumps.size then
-      return ← withRoom do join (← gs.mapM jumpOf)
+  let bySource ← groupedBy (fun j => j.goal.withContext do
+    let plain (e : Expr) : MetaM Expr := do
+      return (← byCommon common (← instantiateMVars e)).expr
+    return #[← plain (← sides j.goal).1, ← plain j.source.expr]) jumps
+  if let some gs ← joinedIn? bySource then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withRoom do
-      let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
+      let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none) many
       gs.mapM fun g => return (← g.intros).2
     let gs := (← side true) ++ (← side false)
     if h : gs.size = 2 then

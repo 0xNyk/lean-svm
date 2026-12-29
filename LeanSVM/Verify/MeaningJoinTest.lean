@@ -674,6 +674,50 @@ theorem flagOnce : pickPaths = fun a t m r o p => (do
 
 run_meta oneStatement ``flagOnce ``storePick
 
+def storeLeast (t x y : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  if t = 0 then storeU64 p 8 x else storeU64 p 16 (x + y)
+
+/-- Four paths to `storeLeast`, which pass the smallest of three words. -/
+def fourPaths (n t a b c : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 48 n
+  if a ≤ b then
+    storeU64 p 32 a
+    if a ≤ c then storeU64 p 40 1 >>= fun _ => storeLeast t a c p else storeLeast t c c p
+  else if b ≤ c then storeU64 p 40 1 >>= fun _ => storeLeast t b c p else storeLeast t c c p
+
+def leastPaths (g h a b c : UInt64) (p : Ptr) : SolanaM Unit := do
+  if g = 0 then
+    let t ← loadU64 p 24
+    if h = 1 then fourPaths 1 t a b c p else if h = 2 then fourPaths 2 t a b c p else
+    if h = 3 then fourPaths 3 t a b c p else if h = 4 then fourPaths 4 t a b c p else
+    if h = 5 then fourPaths 5 t a b c p else if h = 6 then fourPaths 6 t a b c p else fourPaths 7 t a b c p
+  else if h = 0 then storeU64 p 56 0 >>= fun _ => storeLeast 0 h (h + 1) p else storeLeast 0 h (h + 1) p
+
+/-- Twenty-eight paths pass the smallest of three words, and the source still computes it there. Two more are at another
+place, where nothing asks for `t`. Each place has one statement: with so many jumps they are joined there first. -/
+theorem leastOnce : leastPaths = fun g h a b c p => (do
+    if g = 0 then
+      let t ← loadU64 p 24
+      let n := if h = 1 then 1 else if h = 2 then 2 else if h = 3 then 3 else if h = 4 then 4 else
+        if h = 5 then 5 else if h = 6 then 6 else 7
+      let x := if a ≤ b then a else b
+      storeU64 p 48 n
+      if a ≤ b then storeU64 p 32 a else pure ()
+      if x ≤ c then storeU64 p 40 1 else pure ()
+      storeU64 p 0 c
+      if t = 0 then storeU64 p 8 (if x ≤ c then x else c) else storeU64 p 16 ((if x ≤ c then x else c) + c)
+    else
+      if h = 0 then storeU64 p 56 0 else pure ()
+      storeU64 p 0 (h + 1)
+      storeU64 p 8 h) := by
+  funext g h a b c p
+  svm_same [leastPaths, storeLeast] [] [fourPaths]
+
+run_meta do
+  let n ← statementsAbout ``leastOnce ``storeLeast
+  unless n == 2 do throwError "{n} statements about storeLeast"
+
 /-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
 there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
 def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
