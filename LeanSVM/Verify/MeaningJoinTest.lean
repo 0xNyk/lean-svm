@@ -1266,4 +1266,28 @@ example (q0 s0 c0 d0 e f g h i j x y z k : UInt64) (p : Ptr) (q s c d n : UInt64
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+/-! Where two tests of products show both differences not to be 0, the search for a 0 returns the contradiction. -/
+
+-- The names `value` are what says which word a name stands for.
+set_option linter.unusedVariables false in
+theorem bothBounded (p q m x y : UInt64)
+    (value : (if q ≤ p then p - q else 0) = x)
+    (value : (if p ≤ q then q - p else 0) = y)
+    (_a : (100 : UInt64) ≤ m * y)
+    (_b : (100 : UInt64) ≤ m * x) : True := trivial
+
+run_elab do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``bothBounded).type fun _ _ => do
+    let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (Lean.mkConst ``False)
+    discard <| Lean.Elab.Tactic.run g.mvarId! <| g.mvarId!.withContext do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs]
+        tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let some (_, _, some wrong) ← (Compiler.Meaning.Same.zeroWord? (stated := false) env).run' {}
+        | throwError "no contradiction"
+      unless (← Lean.Meta.inferType wrong).isConstOf ``False do throwError "not a proof of False"
+      Lean.Meta.check wrong
+
 end LeanSVM.Verify.MeaningJoinTest

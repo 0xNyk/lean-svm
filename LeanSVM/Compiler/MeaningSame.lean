@@ -1812,7 +1812,10 @@ def inNamesOf (w u : Expr) : MetaM Simp.Result := do
 
 /-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
 ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` is not 0 when `e` is 0 without it. If that
-word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0. -/
+word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0.
+
+The result is the word, the proof that it is 0 and, where another product test shows that same word not to be 0, the
+proof of `False`. With `stated` the facts that say `u = 0` themselves count too. -/
 def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) := do
   let zero ← mkNumeral (mkConst ``UInt64) 0
   let word (e : Expr) : MetaM Bool := return e.isFVar && (← inferType e).isConstOf ``UInt64
