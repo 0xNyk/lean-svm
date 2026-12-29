@@ -1055,4 +1055,39 @@ example (a b x : UInt64) (_h1 : a ≤ b) (_h2 : b ≤ a) (_h3 : 10000000000 ≤ 
     (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
   svm_same [] [] []
 
+/-- The code tests `v = 0`, then `a = b`, and reads only where both fail. -/
+def keepApart (v a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if v = 0 then storeU64 p 0 a else if a = b then storeU64 p 0 a else loadU64 p 8 >>= fun x => storeU64 p 0 x
+
+example (v a b : UInt64) (p : Ptr) : keepApart v a b p = (do
+    let x ← if v = 0 ∨ a = b then pure a else loadU64 p 8
+    storeU64 p 0 x) := by
+  svm_same [keepApart] [] []
+
+theorem orFromSides (v a b : UInt64) (hv : ¬v = 0) (hab : ¬a = b) :
+    (if v = 0 ∨ a = b then 1 else 2) = 2 := by
+  simp [hv, hab]
+
+-- The source may still have `a ≥ b` where `b ≤ a` is known.
+theorem andFromSides (v a b : UInt64) (hv : v = 0) (hab : ¬b ≤ a) :
+    (if v = 0 ∧ a ≥ b then 1 else 2) = 2 := by
+  have hge : ¬a ≥ b := hab
+  simp [hv, hge]
+
+theorem nestedSides (v a b : UInt64) (hv : v = 0) (_hab : ¬b ≤ a) :
+    (if a ≥ b ∨ v = 0 ∧ v = 0 then 1 else 2) = 1 := by
+  simp [hv]
+
+/-- The source's `if` is decided by what is known of the sides of its condition alone. -/
+def takesKnown (n : Lean.Name) : Lean.MetaM Unit := do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo n).type fun _ type => do
+    let some (_, l, r) := type.eq? | throwError "no equation"
+    let out ← Compiler.Meaning.Same.takeBranches (← Compiler.Meaning.Same.conditions) l
+    unless out.expr == r do throwError "not decided: {out.expr}"
+    Lean.Meta.check (← out.getProof)
+
+run_meta takesKnown ``orFromSides
+run_meta takesKnown ``andFromSides
+run_meta takesKnown ``nestedSides
+
 end LeanSVM.Verify.MeaningJoinTest

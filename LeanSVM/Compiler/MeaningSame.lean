@@ -357,6 +357,15 @@ theorem or_known_right (a b : Prop) (h : b = True) : (a ∨ b) = True := by
 theorem or_known_false (a b : Prop) (ha : a = False) (hb : b = False) : (a ∨ b) = False := by
   simp [ha, hb]
 
+theorem and_known_left (a b : Prop) (h : a = False) : (a ∧ b) = False := by
+  simp [h]
+
+theorem and_known_right (a b : Prop) (h : b = False) : (a ∧ b) = False := by
+  simp [h]
+
+theorem and_known_true (a b : Prop) (ha : a = True) (hb : b = True) : (a ∧ b) = True := by
+  simp [ha, hb]
+
 theorem ite_known_true {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c = True) : (if c then x else y) = x :=
   ite_eq_left (of_eq_true h)
 
@@ -873,27 +882,33 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     if let some (_, b, t) := f.cond.eq? then
       lefts := lefts.insert b
       if t.isConstOf ``true && !b.isConst then bools := bools.insertIfNew b f
-  let known? (c : Expr) : SimpM (Option (Bool × Expr)) := do
+  -- An `and` or an `or` follows from its sides: the compiled code tests them one after the other, so only they are
+  -- known. A rule of `split` turns such an `if` into two only where a proof is closed, not here.
+  let rec known? (c : Expr) : MetaM (Option (Bool × Expr)) := do
+    let said (holds : Bool) (h : Expr) : MetaM (Option (Bool × Expr)) := do
+      return some (holds, ← mkExpectedTypeHint h (← mkEq c (mkConst (if holds then ``True else ``False))))
     -- The source may still have `b ≥ a` where `a ≤ b` is known.
-    let c := match c.getAppFnArgs with
+    let plain := match c.getAppFnArgs with
       | (``GE.ge, #[α, i, a, b]) => mkApp4 (.const ``LE.le c.getAppFn.constLevels!) α i b a
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
-    let said (f : Fact) : MetaM Expr := do
-      mkExpectedTypeHint f.proof (← mkEq f.cond (mkConst (if f.holds then ``True else ``False)))
-    if let some f := conds[c]? then
-      let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
-      return some (f.holds, h)
-    -- The compiled code tests the two sides of an `or` one after the other, so only they are known.
-    let .app (.app (.const ``Or _) a) b := c | return none
-    match conds[a]?, conds[b]? with
-    | some f, some g =>
-      if f.holds then return some (true, ← app ``or_known_left #[a, b, ← said f])
-      if g.holds then return some (true, ← app ``or_known_right #[a, b, ← said g])
-      return some (false, ← app ``or_known_false #[a, b, ← said f, ← said g])
-    | some f, none => if f.holds then return some (true, ← app ``or_known_left #[a, b, ← said f]) else return none
-    | none, some g => if g.holds then return some (true, ← app ``or_known_right #[a, b, ← said g]) else return none
-    | none, none => return none
+    if let some f := conds[plain]? then return ← said f.holds f.proof
+    match c with
+    | .app (.app (.const ``Or _) a) b =>
+      let left ← known? a
+      if let some (true, h) := left then return ← said true (← app ``or_known_left #[a, b, h])
+      let right ← known? b
+      if let some (true, h) := right then return ← said true (← app ``or_known_right #[a, b, h])
+      let (some (_, ha), some (_, hb)) := (left, right) | return none
+      said false (← app ``or_known_false #[a, b, ha, hb])
+    | .app (.app (.const ``And _) a) b =>
+      let left ← known? a
+      if let some (false, h) := left then return ← said false (← app ``and_known_left #[a, b, h])
+      let right ← known? b
+      if let some (false, h) := right then return ← said false (← app ``and_known_right #[a, b, h])
+      let (some (_, ha), some (_, hb)) := (left, right) | return none
+      said true (← app ``and_known_true #[a, b, ha, hb])
+    | _ => return none
   -- Nothing is known about a value that is bound further in. So most of what follows is not entered, which can be
   -- too deep for Lean.
   let concerned (e : Expr) : Bool := (e.find? fun e =>
