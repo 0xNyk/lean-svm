@@ -1348,4 +1348,18 @@ run_meta do
     let some (e, _) ← written #[zero, w] y | throwError "the word is not used"
     unless e == (← value y) do throwError "{e}"
 
+set_option linter.unusedVariables false in
+/-- The instance has the pair where the condition has its field. -/
+def fieldInInstance (a b c n : UInt64) (value : a + b = n) : UInt64 :=
+  @ite _ (a + b ≤ c) (UInt64.decLe (a + (c, b).2) c) a b
+
+-- The name for `a + b` is put into both, so the instance stays about the condition.
+run_meta do
+  let some v := (← Lean.getConstInfo ``fieldInInstance).value? | throwError "no definition"
+  Lean.Meta.lambdaTelescope v fun xs e => do
+    let r ← Compiler.Meaning.Same.foldValues e
+    unless (r.expr.find? (· == xs[3]!)).isSome do throwError "the name is not used: {r.expr}"
+    Lean.Meta.check r.expr
+    Lean.Meta.check (← r.getProof)
+
 end LeanSVM.Verify.MeaningJoinTest

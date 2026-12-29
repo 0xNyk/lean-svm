@@ -1267,11 +1267,30 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
           out := out.push (w, x, ← mkEqTrans (← mkEqSymm eq) d.toExpr)
   return out ++ (← constantWords known?)
 
+/-- `e` with every field of a structure that is written out in its place. -/
+partial def plainFields (env : Environment) (e : Expr) : Expr :=
+  let rec field? (t : Expr) : Option Expr := do
+    let (i, s) ← if let .proj _ i s := t then some (i, s) else do
+      let info ← env.getProjectionFnInfo? (← t.getAppFn.constName?)
+      guard (!info.fromClass && t.getAppNumArgs == info.numParams + 1)
+      some (info.i, t.appArg!)
+    let s := (field? s).getD s
+    let .ctorInfo c ← env.find? (← s.getAppFn.constName?) | none
+    s.getAppArgs[c.numParams + i]?
+  e.replace fun t => (field? t).map (plainFields env)
+
 /-- Replaces in `e` by these equations, one after the other. -/
 def replaceBy (equations : Array (Expr × Expr × Expr)) (e : Expr) : MetaM Simp.Result := do
   let mut out : Simp.Result := { expr := e }
+  let mut first := true
   for (v, x, h) in equations do
     if (out.expr.find? (· == v)).isNone then continue
+    if first then
+      first := false
+      -- The instance beside a condition can still have the pair where the condition has its field. With the name in
+      -- only one of them it would be about another condition.
+      let plain := plainFields (← getEnv) e
+      if plain != e then out := { expr := plain, proof? := ← mkExpectedTypeHint (← mkEqRefl plain) (← mkEq e plain) }
     let f ← withLocalDeclD `x (← inferType x) fun y => do
       mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
     out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f h }
