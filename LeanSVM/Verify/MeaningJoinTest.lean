@@ -1147,4 +1147,24 @@ example (a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
     (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+-- The names `value` are what says which word a name stands for.
+set_option linter.unusedVariables false in
+/-- The two differences of `p` and `q`: a test of a product says that one of them is not 0, so the other one is, and
+the test of the product with it fails. It stands too deep in the other fact to be split on. -/
+example (m p q c d b x y v1 v3 v0 v61 : UInt64) (ptr : Ptr)
+    (value : (if q ≤ p then p - q else 0) = x)
+    (value : (if p ≤ q then q - p else 0) = y)
+    (_big : (100 : UInt64) ≤ m * x)
+    (_no : ¬c ≤ if (if (if d ≤ v1 then v1 else v3) ≤ v0 then v1 else v3) ≤ v61 then v1 else v3)
+    (_yes : c ≤ if (if (if (if (100 : UInt64) ≤ m * y then b else d) ≤ v1 then v1 else v3) ≤ v0 then v1 else v3) ≤ v61
+      then v1 else v3) :
+    (storeU64 ptr 0 1 >>= fun _ => storeU64 ptr 8 b) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
+-- A word that a fact says is 0 is put into the products.
+example (m b c d y : UInt64) (ptr : Ptr) (_zero : y = 0) (_no : ¬c ≤ d)
+    (_yes : c ≤ if (100 : UInt64) ≤ m * y then b else d) :
+    (storeU64 ptr 0 1 >>= fun _ => storeU64 ptr 8 b) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
