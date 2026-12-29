@@ -3200,11 +3200,19 @@ def decidedByValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
   modify fun s => { s with decided := s.decided.insert key f }
   return f
 
-/-- `e` with `false` for a `!=` of two words that are both `0 + 0` or the like. Once numbers stand in place of words no
-fact mentions such a test any more. -/
+/-- Whether `e` compares `true` with `false`. -/
+def comparesConstants (e : Expr) : Bool :=
+  e.isAppOfArity ``Eq 3 &&
+    (e.appFn!.appArg!.isConstOf ``true && e.appArg!.isConstOf ``false ||
+      e.appFn!.appArg!.isConstOf ``false && e.appArg!.isConstOf ``true)
+
+/-- `e` with `false` for a `!=` of two words that are both `0 + 0` or the like, and with the branch taken of an `if`
+on `true = false`. Once numbers and constants stand in place of words no fact mentions such a test any more, and a
+condition around it is not found among the facts. -/
 def computedTests (e : Expr) : MetaM Simp.Result := do
-  unless (e.find? (·.isAppOfArity ``bne 4)).isSome do return { expr := e }
-  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``bne_self_eq_false].foldlM (·.addConst ·) ({} : SimpTheorems)
+  unless (e.find? fun t => t.isAppOfArity ``bne 4 || comparesConstants t).isSome do return { expr := e }
+  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``bne_self_eq_false, ``Bool.true_eq_false,
+    ``Bool.false_eq_true, ``ite_true, ``ite_false].foldlM (·.addConst ·) ({} : SimpTheorems)
   let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
   return (← simp e ctx).1
 

@@ -1090,4 +1090,17 @@ run_meta takesKnown ``orFromSides
 run_meta takesKnown ``andFromSides
 run_meta takesKnown ``nestedSides
 
+/-! A test of one constant against the other stands where a constant has taken the place of a `Bool`. -/
+
+theorem constantTest (x y a b : UInt64) :
+    ((x + if true = false then y else 0) = 0 ∨ a = b) = (x = 0 ∨ a = b) := by
+  simp
+
+run_meta do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``constantTest).type fun _ type => do
+    let some (_, l, r) := type.eq? | throwError "no equation"
+    let out ← Compiler.Meaning.Same.computedTests l
+    unless out.expr == r do throwError "not computed: {out.expr}"
+    Lean.Meta.check (← out.getProof)
+
 end LeanSVM.Verify.MeaningJoinTest
