@@ -1651,9 +1651,8 @@ def writtenAsKnown (known : Array Fact) (f : Fact) : SameM Fact := do
   let c ← out.mkEqTrans (← settle known out.expr)
   return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
 
-/-- The proof that two words are the same number by what is known. With `reduce`, what is left of them in a branch is
-reduced: a word less itself is 0 there, which the numbers do not see. -/
-partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) (reduce := false) : SameM (Option Expr) := do
+/-- The proof that two words are the same number by what is known. -/
+partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM (Option Expr) := do
   if a == b then return some (← mkEqRefl a)
   if let some (c, inst) := innerCondition? a <|> innerCondition? b then
     let splits + 1 := splits | return none
@@ -1662,12 +1661,9 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) (reduce 
       let f ← factOf c h positive
       if let some wrong ← wrongNumbers? (known.push f) then
         return some (← mkLambdaFVars #[h] (← mkFalseElim (← mkEq a b) wrong))
-      let under (e : Expr) : SameM Simp.Result := do
-        let r ← takeBranches #[f] e
-        if reduce then r.mkEqTrans (← normal r.expr) else return r
-      let a' ← under a
-      let b' ← under b
-      let some p ← sameNumber? (known.push f) a'.expr b'.expr splits reduce | return none
+      let a' ← takeBranches #[f] a
+      let b' ← takeBranches #[f] b
+      let some p ← sameNumber? (known.push f) a'.expr b'.expr splits | return none
       return some (← mkLambdaFVars #[h] (← mkEqTrans (← a'.getProof) (← mkEqTrans p (← mkEqSymm (← b'.getProof)))))
     let some yes ← branch true | return none
     let some no ← branch false | return none
@@ -1812,26 +1808,6 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
-/-- `u` written with the names that `w` has: a name that `w` does not have stands for its value, and a value that has a
-name in `w` stands as that name. -/
-def inNamesOf (w u : Expr) : MetaM Simp.Result := do
-  let wanted := (collectFVars {} w).fvarSet
-  let mut unfold : Std.HashMap FVarId (Expr × Expr) := {}
-  let mut fold : Array (Expr × Expr × Expr) := #[]
-  for d in ← getLCtx do
-    unless d.userName.eraseMacroScopes == valueName do continue
-    let some (_, v, x@(.fvar id)) := (← instantiateMVars d.type).eq? | continue
-    if wanted.contains id then fold := fold.push (v, x, d.toExpr)
-    else unless unfold.contains id do unfold := unfold.insert id (v, ← mkEqSymm d.toExpr)
-  let mut out : Simp.Result := { expr := u }
-  -- A value can use names that stand for values in turn.
-  for _ in [0:32] do
-    out ← out.mkEqTrans (← replaceBy fold out.expr)
-    let some (y, v, h) := (collectFVars {} out.expr).fvarIds.findSome? fun y =>
-        unfold[y]?.map fun (v, h) => (y, v, h) | break
-    out ← out.mkEqTrans (← replaceBy #[(.fvar y, v, h)] out.expr)
-  return out
-
 /-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
 ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` is not 0 when `e` is 0 without it. If that
 word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0.
@@ -1913,57 +1889,6 @@ def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) :=
       first := first <|> some (u, zeroed, none)
   return first
 
-/-- The proof of `False` where the facts contradict each other once every word that one of them writes out has the name
-that another one uses for it: `¬n ≤ y` beside `(if m ≤ x then m else x) ≤ y`, where `m` is what `n` stands for, with a
-test in another place. That is done before the values are put in, as `closeOrFailAs` does: from then on the splits can
-go to tests of words that the facts only mention. -/
-def writtenByName? : SameM (Option Expr) := do
-  let facts ← conditions
-  let mut names : Array FVarId := #[]
-  for f in facts do names := names ++ (collectFVars {} f.cond).fvarIds
-  if names.isEmpty then return none
-  let mut words : Array Expr := #[]
-  let mut todo := facts.map (·.cond)
-  let mut seen : Std.HashSet Expr := {}
-  repeat
-    let some e := todo.back? | break
-    todo := todo.pop
-    if seen.contains e || !e.isApp then continue
-    seen := seen.insert e
-    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then
-      words := words ++ (← compared (e.getArg! 1))
-      -- A word written out can also stand in a sum or a difference.
-      if !e.hasLooseBVars then
-        if ← isWord e then words := words.push e
-    todo := todo ++ e.getAppArgs
-  if words.isEmpty then return none
-  let mut found : Array (Expr × Expr × Expr) := #[]
-  for d in ← getLCtx do
-    unless d.userName.eraseMacroScopes == valueName do continue
-    let some (_, v, x@(.fvar id)) := (← instantiateMVars d.type).eq? | continue
-    unless names.contains id && (v.find? (·.isAppOf ``ite)).isSome do continue
-    for w in words.toList.eraseDups do
-      if found.any fun (w', _, _) => w' == w then continue
-      let wanted := (collectFVars {} w).fvarSet
-      if wanted.contains id then continue
-      let written ← inNamesOf w x
-      let has := (collectFVars {} written.expr).fvarSet
-      unless wanted.toList.all has.contains && has.toList.all wanted.contains do continue
-      let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
-        | continue
-      found := found.push (w, x, ← mkEqSymm (← mkEqTrans (← written.getProof) same))
-  if found.isEmpty then return none
-  let renamed ← facts.mapM fun f => do
-    let r ← replaceBy found f.cond
-    if r.expr == f.cond then return f
-    return { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
-  let plain := renamed.filter fun f => (f.cond.find? (·.isAppOf ``ite)).isNone
-  for f in renamed do
-    let c ← settle plain f.cond
-    let f := { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
-    if let some h ← wrong? plain f then return some h
-  return none
-
 mutual
 
 /-- `closeOrFail` with 0 put in for the word `u`, which `h` shows to be 0. -/
@@ -1975,9 +1900,6 @@ partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.w
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
-  if let some wrong ← writtenByName? then
-    learn wrong
-    return ← g.assign (← mkFalseElim (← g.getType) wrong)
   -- A product test can show that one of two differences is 0. That is looked for before the splits, which can take
   -- all there is where a large test of the other one has to be decided by them.
   if let some (u, h, wrong) ← zeroWord? (stated := false) then

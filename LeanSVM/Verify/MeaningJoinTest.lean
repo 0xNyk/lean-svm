@@ -1133,50 +1133,6 @@ run_meta do
 
 -- The names `value` are what says which word a name stands for.
 set_option linter.unusedVariables false in
-/-- The smallest of three, once through names and once with its tests, under one sum that is said to fit and not to
-fit. The words the three come from have tests of their own, which say nothing. -/
-example (a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
-    (a23 a32 a20 a7 a13 x6 x5 x x2 x1 : UInt64)
-    (value : (if a71 = 0 then 0 else 1) = a23)
-    (value : (if a35 ≤ a33 then a35 else a33) = a32)
-    (value : a73 - a32 = a20)
-    (value : (if a23 = 0 then a82 else a20) = a7)
-    (value : (if a15 = 18446744073709551615 then a15 else if a15 * 10000000000 = a16 * a14 then a15 else a15 + 1) = a13)
-    (value : (if a13 - a9 ≤ a7 then a13 - a9 else a7) = x6)
-    (value : (if x6 ≤ a107 then x6 else a107) = x5)
-    (value : a13 - a9 - x6 = x)
-    (value : a107 - x5 = x2)
-    (value : (if x ≤ x2 then x else x2) = x1)
-    (_no : ¬a3 ≤ a3 + (x - x1))
-    (_yes : a3 ≤ a3 + (x - if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107))) :
-    (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
-  svm_same [] [] []
-
-set_option linter.unusedVariables false in
-/-- The same with the fact that writes the name the one that holds. -/
-example (a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
-    (a23 a32 a20 a7 a13 x6 x5 x x2 x1 : UInt64)
-    (value : (if a71 = 0 then 0 else 1) = a23)
-    (value : (if a35 ≤ a33 then a35 else a33) = a32)
-    (value : a73 - a32 = a20)
-    (value : (if a23 = 0 then a82 else a20) = a7)
-    (value : (if a15 = 18446744073709551615 then a15 else if a15 * 10000000000 = a16 * a14 then a15 else a15 + 1) = a13)
-    (value : (if a13 - a9 ≤ a7 then a13 - a9 else a7) = x6)
-    (value : (if x6 ≤ a107 then x6 else a107) = x5)
-    (value : a13 - a9 - x6 = x)
-    (value : a107 - x5 = x2)
-    (value : (if x ≤ x2 then x else x2) = x1)
-    (_yes : a3 ≤ a3 + (x - x1))
-    (_no : ¬a3 ≤ a3 + (x - if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107))) :
-    (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
-  svm_same [] [] []
-
--- The names `value` are what says which word a name stands for.
-set_option linter.unusedVariables false in
 /-- The two differences of `p` and `q`: a test of a product says that one of them is not 0, so the other one is, and
 the test of the product with it fails. It stands too deep in the other fact to be split on. -/
 example (m p q c d b x y v1 v3 v0 v61 : UInt64) (ptr : Ptr)
@@ -1208,53 +1164,6 @@ example (m b c d y : UInt64) (ptr : Ptr) (_zero : y = 0) (_no : ¬c ≤ d)
     (storeU64 ptr 0 1 >>= fun _ => storeU64 ptr 8 b) = SolanaM.fail 114 := by
   svm_same [] [] []
 
-set_option linter.unusedVariables false in
-/-- A second place differs: what is added after the named word is the smaller of itself and what is left, and a third
-fact, in the named word, says which that is. -/
-example (m a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
-    (a23 a32 a20 a7 a13 x6 x5 x x2 x1 : UInt64)
-    (value : (if a71 = 0 then 0 else 1) = a23)
-    (value : (if a35 ≤ a33 then a35 else a33) = a32)
-    (value : a73 - a32 = a20)
-    (value : (if a23 = 0 then a82 else a20) = a7)
-    (value : (if a15 = 18446744073709551615 then a15 else if a15 * 10000000000 = a16 * a14 then a15 else a15 + 1) = a13)
-    (value : (if a13 - a9 ≤ a7 then a13 - a9 else a7) = x6)
-    (value : (if x6 ≤ a107 then x6 else a107) = x5)
-    (value : a13 - a9 - x6 = x)
-    (value : a107 - x5 = x2)
-    (value : (if x ≤ x2 then x else x2) = x1)
-    (_said : m ≤ a107 - x1)
-    (_no : ¬a3 + x1 ≤ a3 + x1 + m)
-    (_yes : a3 + (if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107)) ≤
-      a3 + (if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107)) +
-        (if m ≤ a107 - (if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107)) then m
-         else a107 - (if a13 - a9 ≤ a7 then 0 else
-      if a13 - a9 - a7 ≤ a107 - (if a7 ≤ a107 then a7 else a107) then a13 - a9 - a7
-      else a107 - (if a7 ≤ a107 then a7 else a107)))) :
-    (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
-  svm_same [] [] []
-
-set_option linter.unusedVariables false in
-/-- A fact writes out what a denied fact names, with the test pulled out of a product: once the name is written there,
-a third fact decides the `if` around it. The words the name is computed from have tests of their own. -/
-example (q0 s0 c0 d0 e f g h i j x y k : UInt64) (p : Ptr) (q s c d n : UInt64)
-    (value : (if e = 0 then q0 else if e * 10000000000 = f * g then e else e + 1) = q)
-    (value : (if h ≤ i then s0 else j) = s)
-    (value : (if c0 ≤ d0 then c0 else d0) = c)
-    (value : (if d0 ≤ j then d0 else j) = d)
-    (value : (if q * 10000000000 = s * (if c ≤ d then d - c else 0) then q else q + 1) = n)
-    (_h1 : n ≤ x) (_h2 : ¬n ≤ y)
-    (_h3 : (if (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) ≤ x
-        then (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) else x) ≤ y) :
-    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
-  svm_same [] [] []
-
 /-! A condition that needs no fact is not split on. -/
 
 def byItself (n : Lean.Name) (expected : Option Bool) : Lean.MetaM Unit := do
@@ -1280,19 +1189,6 @@ run_meta byItself ``numbersSide true
 run_meta byItself ``trueSide true
 run_meta byItself ``falseSides false
 run_meta byItself ``openSide none
-
-set_option linter.unusedVariables false in
-/-- The word that is written out stands in a difference, and no condition compares it. -/
-example (q0 s0 c0 d0 e f g h i j x y z k : UInt64) (p : Ptr) (q s c d n : UInt64)
-    (value : (if e = 0 then q0 else if e * 10000000000 = f * g then e else e + 1) = q)
-    (value : (if h ≤ i then s0 else j) = s)
-    (value : (if c0 ≤ d0 then c0 else d0) = c)
-    (value : (if d0 ≤ j then d0 else j) = d)
-    (value : (if q * 10000000000 = s * (if c ≤ d then d - c else 0) then q else q + 1) = n)
-    (_h1 : z ≤ k) (_h2 : ¬x - n ≤ y)
-    (_h3 : (if z ≤ k then x - (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) else y) ≤ y) :
-    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
-  svm_same [] [] []
 
 /-! Where two tests of products show both differences not to be 0, the search for a 0 returns the contradiction. -/
 
