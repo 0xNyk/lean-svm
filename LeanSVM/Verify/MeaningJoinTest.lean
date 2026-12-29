@@ -1259,29 +1259,44 @@ run_elab do
       Lean.Meta.check wrong
 
 /-! The sides differ in one place, inside a condition, where only one has an `if` and a join has kept what follows from
-its condition. -/
+its condition. The condition has `if`s of its own, and there is much else in the context, as in a long block, so that
+`simp_all` does not get through: a split on an `if` inside the condition leaves a condition that the kept hypothesis
+does not speak of. -/
 
 -- The name `implied` is what says that a join has kept the hypothesis.
 set_option linter.unusedVariables false in
-theorem standingTest (a m x y : UInt64) (implied : 10 ≤ (if a = 0 then x else y) → m = 5) :
+theorem standingTest (a m x y p q : UInt64)
+    (implied : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) → m = 5) :
     (if 7 ≤ x + m then 1 else 2) =
-      (if 7 ≤ (if 10 ≤ (if a = 0 then x else y) then x + 5 else x + m) then 1 else 2) := by
-  by_cases h : 10 ≤ (if a = 0 then x else y)
-  · simp [h, implied h]
-  · simp [h]
+      (if 7 ≤ (if 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y) then x + 5 else x + m) then 1 else 2) := by
+  by_cases h : 10 ≤ (if p = 0 then x else y) + (if q = 0 then x else y)
+  · simp only [h, implied h, ite_true]
+  · simp only [h, ite_false]
 
 run_elab do
-  Lean.Meta.forallTelescope (← Lean.getConstInfo ``standingTest).type fun _ goal => do
-    let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar goal
-    discard <| Lean.Elab.Tactic.run g.mvarId! <| g.mvarId!.withContext do
-      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
-        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
-      let env : Compiler.Meaning.Same.Env := {
-        blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs]
-        tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
-      ((Compiler.Meaning.Same.same g.mvarId!).run env).run' {}
-      Lean.Meta.check (← Lean.instantiateMVars g)
-      if (← Lean.instantiateMVars g).hasExprMVar then throwError "goals are left"
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``standingTest).type fun xs goal => do
+    let #[a, m, x, y, _, _, _] := xs | throwError "other variables"
+    let word := Lean.mkConst ``UInt64
+    -- Forty facts about other things.
+    let others ← (Array.range 40).mapM fun i => do
+      let mut sum := x
+      for j in [0:12] do
+        let product ← Lean.Meta.mkMul x (← Lean.Meta.mkNumeral word j)
+        let quotient ← Lean.Meta.mkAppM ``HDiv.hDiv #[y, ← Lean.Meta.mkNumeral word (i + 2)]
+        sum ← Lean.Meta.mkAdd sum (← Lean.Meta.mkAdd product quotient)
+      let fact ← Lean.Meta.mkLE sum (← Lean.Meta.mkMul m a)
+      return ((`other).appendIndexAfter i, fun (_ : Array Lean.Expr) => (pure fact : Lean.Elab.TermElabM Lean.Expr))
+    Lean.Meta.withLocalDeclsD others fun _ => do
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar goal
+      discard <| Lean.Elab.Tactic.run g.mvarId! <| g.mvarId!.withContext do
+        let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+          (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+        let env : Compiler.Meaning.Same.Env := {
+          blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs]
+          tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+        ((Compiler.Meaning.Same.same g.mvarId!).run env).run' {}
+        Lean.Meta.check (← Lean.instantiateMVars g)
+        if (← Lean.instantiateMVars g).hasExprMVar then throwError "goals are left"
 
 -- One jump has 7, the other 7 where its own word `w` is 0 and `eitherWord false w 5` otherwise. Both pass `false` for
 -- the flag `f`, and 0 and `w` for `y`. The value has `y` for `w`, but not `f` for the constant `false`, which is there
