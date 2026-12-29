@@ -1782,7 +1782,12 @@ def undecidedPremise? : SameM (Option (Expr × Expr)) := do
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
   if let some h ← lastValue? then return ← closeOrFailAs full (← subst g h) splits
-  let close (wrong : Expr) : SameM Unit := do g.assign (← mkFalseElim (← g.getType) wrong)
+  -- With the values in, a proof uses only what it is about. Outside, the substitution makes it use every statement
+  -- on a value that was put in, so that what is learned there holds in one place only.
+  let close (wrong : Expr) : SameM Unit := do
+    learn wrong
+    g.assign (← mkFalseElim (← g.getType) wrong)
+  if ← closeAsLearned g then return
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
   let facts ← conditions
