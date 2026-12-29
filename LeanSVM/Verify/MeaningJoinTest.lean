@@ -1461,4 +1461,36 @@ run_meta do
     Lean.Meta.check r.expr
     Lean.Meta.check (← r.getProof)
 
+/-- Stores a word with a number added. -/
+def storeSumOf (x n : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 (x + n)
+
+/-! A large join of eight families of three jumps. The sources of one family have three shapes, and no two families
+have a shape in common, so only the families make fewer statements of them. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `a word fun a => Lean.Meta.withLocalDeclD `b word fun b =>
+      Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let mut jumps : Array Compiler.Meaning.Same.Jump := #[]
+    for i in [1:9] do
+      let n ← Lean.Meta.mkNumeral word i
+      let at0 ← Lean.Meta.mkNumeral word 0
+      let store (x : Lean.Expr) := Lean.Meta.mkAppM ``storeU64 #[p, at0, x]
+      let sum (x y : Lean.Expr) := Lean.Meta.mkAdd x y
+      let zero ← Lean.Meta.mkNumeral word 0
+      for (x, stored) in [(a, ← sum a n), (← sum b b, ← sum (← sum b b) n), (zero, n)] do
+        let l := Lean.mkApp3 (Lean.mkConst ``storeSumOf) x n p
+        let r ← store stored
+        let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+        jumps := jumps.push { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let some first := jumps[0]? | throwError "no jumps"
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeSumOf, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      unless goals.size == 8 do throwError "{goals.size} statements about {jumps.size} jumps"
+
 end LeanSVM.Verify.MeaningJoinTest
