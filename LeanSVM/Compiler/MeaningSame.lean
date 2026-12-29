@@ -1790,14 +1790,6 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
-/-- The first place, without going into an `if`, where `a` has a name and `b` has an `if`. -/
-partial def namedAndComputed? (a b : Expr) : Option (Expr × Expr) :=
-  if a == b then none
-  else if a.isFVar then (if (b.find? (·.isAppOf ``ite)).isSome then some (a, b) else none)
-  else if a.isApp && b.isApp && !a.isAppOf ``ite && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
-    (a.getAppArgs.zip b.getAppArgs).findSome? fun (x, y) => namedAndComputed? x y
-  else none
-
 /-- `u` written with the names that `w` has: a name that `w` does not have stands for its value, and a value that has a
 name in `w` stands as that name. -/
 def inNamesOf (w u : Expr) : MetaM Simp.Result := do
@@ -1817,46 +1809,6 @@ def inNamesOf (w u : Expr) : MetaM Simp.Result := do
         unfold[y]?.map fun (v, h) => (y, v, h) | break
     out ← out.mkEqTrans (← replaceBy #[(.fvar y, v, h)] out.expr)
   return out
-
-/-- The proof of `False` from two facts that deny each other except for how words are written, where one writes a word
-by its name and the other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`, or the same with the other one
-denied. Only the tests in that word are split on. Once all values are put in, as `closeOrFailAs` does, the splits can go
-to tests of words that both facts only mention.
-
-With that word written the same in all facts, what else differs can be decided by the facts, as they are. -/
-def deniedByName? : SameM (Option Expr) := do
-  let facts ← conditions
-  let trivial := mkConst ``True.intro
-  for named in facts do
-    for computed in facts do
-      unless named.holds != computed.holds && named.cond != computed.cond &&
-        named.cond.getAppFn == computed.cond.getAppFn do continue
-      let some (u, w) := namedAndComputed? named.cond computed.cond | continue
-      unless ← isWord u do continue
-      let written ← inNamesOf w u
-      -- What says the same is computed from the same words.
-      let wanted := (collectFVars {} w).fvarSet
-      if written.expr == u || (collectFVars {} written.expr).fvarIds.any (!wanted.contains ·) then continue
-      let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
-        | continue
-      let same ← mkEqTrans (← written.getProof) same
-      let type ← inferType u
-      -- `f` with `w` for `u`.
-      let rewritten (f : Fact) : SameM Fact := do
-        let motive ← kabstract f.cond u
-        unless motive.hasLooseBVars do return f
-        let conds ← mkCongrArg (.lam `z type motive .default) same
-        return { f with cond := motive.instantiate1 w, proof := ← mkEqTrans (← mkEqSymm conds) f.proof }
-      let named' ← rewritten named
-      let mut other := computed
-      if named'.cond != other.cond then
-        let known ← facts.filterM fun f => return f.proof != named.proof && f.proof != computed.proof
-        let c ← settle (← known.mapM rewritten) other.cond
-        other := { other with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) other.proof }
-      unless named'.cond == other.cond do continue
-      let impossible ← mkEqTrans (← mkEqSymm named'.proof) other.proof
-      return some (← if named'.holds then mkEqMP impossible trivial else mkEqMPR impossible trivial)
-  return none
 
 /-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
 ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` is not 0 when `e` is 0 without it. If that
@@ -1931,14 +1883,14 @@ def zeroWord? : SameM (Option (Expr × Expr)) := do
       return some (u, ← mkEqTrans (← mkEqSymm equation') same)
   return none
 
-/-- The proof of `False` where a fact writes out what a denied fact names: `¬n ≤ y` beside `(if m ≤ x then m else x) ≤ y`,
-where `m` is what `n` stands for, with a test in another place. With the name written for `m` the facts decide the
-`if` around it. -/
+/-- The proof of `False` where the facts contradict each other once every word that one of them writes out has the name
+that another one uses for it: `¬n ≤ y` beside `(if m ≤ x then m else x) ≤ y`, where `m` is what `n` stands for, with a
+test in another place. That is done before the values are put in, as `closeOrFailAs` does: from then on the splits can
+go to tests of words that the facts only mention. -/
 def writtenByName? : SameM (Option Expr) := do
   let facts ← conditions
   let mut names : Array FVarId := #[]
-  for f in facts do
-    unless f.holds do names := names ++ (collectFVars {} f.cond).fvarIds
+  for f in facts do names := names ++ (collectFVars {} f.cond).fvarIds
   if names.isEmpty then return none
   let mut words : Array Expr := #[]
   let mut todo := facts.map (·.cond)
@@ -1948,7 +1900,11 @@ def writtenByName? : SameM (Option Expr) := do
     todo := todo.pop
     if seen.contains e || !e.isApp then continue
     seen := seen.insert e
-    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then words := words ++ (← compared (e.getArg! 1))
+    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then
+      words := words ++ (← compared (e.getArg! 1))
+      -- A word written out can also stand in a sum or a difference.
+      if !e.hasLooseBVars then
+        if ← isWord e then words := words.push e
     todo := todo ++ e.getAppArgs
   if words.isEmpty then return none
   let mut found : Array (Expr × Expr × Expr) := #[]
@@ -1982,9 +1938,6 @@ def writtenByName? : SameM (Option Expr) := do
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
-  if let some wrong ← deniedByName? then
-    learn wrong
-    return ← g.assign (← mkFalseElim (← g.getType) wrong)
   if let some wrong ← writtenByName? then
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
