@@ -1931,11 +1931,61 @@ def zeroWord? : SameM (Option (Expr × Expr)) := do
       return some (u, ← mkEqTrans (← mkEqSymm equation') same)
   return none
 
+/-- The proof of `False` where a fact writes out what a denied fact names: `¬n ≤ y` beside `(if m ≤ x then m else x) ≤ y`,
+where `m` is what `n` stands for, with a test in another place. With the name written for `m` the facts decide the
+`if` around it. -/
+def writtenByName? : SameM (Option Expr) := do
+  let facts ← conditions
+  let mut names : Array FVarId := #[]
+  for f in facts do
+    unless f.holds do names := names ++ (collectFVars {} f.cond).fvarIds
+  if names.isEmpty then return none
+  let mut words : Array Expr := #[]
+  let mut todo := facts.map (·.cond)
+  let mut seen : Std.HashSet Expr := {}
+  repeat
+    let some e := todo.back? | break
+    todo := todo.pop
+    if seen.contains e || !e.isApp then continue
+    seen := seen.insert e
+    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then words := words ++ (← compared (e.getArg! 1))
+    todo := todo ++ e.getAppArgs
+  if words.isEmpty then return none
+  let mut found : Array (Expr × Expr × Expr) := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x@(.fvar id)) := (← instantiateMVars d.type).eq? | continue
+    unless names.contains id && (v.find? (·.isAppOf ``ite)).isSome do continue
+    for w in words.toList.eraseDups do
+      if found.any fun (w', _, _) => w' == w then continue
+      let wanted := (collectFVars {} w).fvarSet
+      if wanted.contains id then continue
+      let written ← inNamesOf w x
+      let has := (collectFVars {} written.expr).fvarSet
+      unless wanted.toList.all has.contains && has.toList.all wanted.contains do continue
+      let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
+        | continue
+      found := found.push (w, x, ← mkEqSymm (← mkEqTrans (← written.getProof) same))
+  if found.isEmpty then return none
+  let renamed ← facts.mapM fun f => do
+    let r ← replaceBy found f.cond
+    if r.expr == f.cond then return f
+    return { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+  let plain := renamed.filter fun f => (f.cond.find? (·.isAppOf ``ite)).isNone
+  for f in renamed do
+    let c ← settle plain f.cond
+    let f := { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+    if let some h ← wrong? plain f then return some h
+  return none
+
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   if let some wrong ← deniedByName? then
+    learn wrong
+    return ← g.assign (← mkFalseElim (← g.getType) wrong)
+  if let some wrong ← writtenByName? then
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!

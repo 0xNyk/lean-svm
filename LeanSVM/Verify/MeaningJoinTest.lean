@@ -1212,4 +1212,19 @@ example (m a3 a9 a107 a82 a73 a35 a33 a71 a14 a15 a16 b : UInt64) (q : Ptr)
     (storeU64 q 0 1 >>= fun _ => storeU64 q 8 b) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+set_option linter.unusedVariables false in
+/-- A fact writes out what a denied fact names, with the test pulled out of a product: once the name is written there,
+a third fact decides the `if` around it. The words the name is computed from have tests of their own. -/
+example (q0 s0 c0 d0 e f g h i j x y k : UInt64) (p : Ptr) (q s c d n : UInt64)
+    (value : (if e = 0 then q0 else if e * 10000000000 = f * g then e else e + 1) = q)
+    (value : (if h ≤ i then s0 else j) = s)
+    (value : (if c0 ≤ d0 then c0 else d0) = c)
+    (value : (if d0 ≤ j then d0 else j) = d)
+    (value : (if q * 10000000000 = s * (if c ≤ d then d - c else 0) then q else q + 1) = n)
+    (_h1 : n ≤ x) (_h2 : ¬n ≤ y)
+    (_h3 : (if (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) ≤ x
+        then (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) else x) ≤ y) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
