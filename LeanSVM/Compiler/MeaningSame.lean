@@ -429,6 +429,10 @@ structure Jump where
   known : Array Fact
   /-- The source where all that is known holds. -/
   source : Simp.Result
+  /-- Which statement the jump comes from, by a number: jumps with the same one differ only in what the splits of one
+  statement have decided. A block that is reached in one way keeps the number, and so does the statement of a join that
+  is the only one from that number there. 0 for a jump that a join has made. -/
+  family : Nat := 0
 
 /-- Settled sources of fewer nodes are compared, however much they have grown. -/
 def grownFrom : Nat := 16384
@@ -445,8 +449,11 @@ structure Learned where
   proof : Expr
 
 structure State where
-  /-- Blocks that are reached in one way, each still to be opened. -/
-  opened : Array (Name × MVarId) := #[]
+  /-- The `family` of the jumps of the statement that is being walked, and the last number given. -/
+  family : Nat := 0
+  families : Nat := 0
+  /-- Blocks that are reached in one way, each still to be opened, with the `family` of where they are reached from. -/
+  opened : Array (Name × MVarId × Nat) := #[]
   /-- The jumps to join points that are still to be proved, by the constants `true` and `false` among their
   arguments: a computed `Bool` goes into a join point as one or the other, and the source has taken that
   branch already. -/
@@ -2513,14 +2520,14 @@ partial def walk (g : MVarId) : SameM Unit := do
       let r := (← sides g).2
       let r' ← settle known r
       if let some g ← withoutImpossible? g r'.expr then return ← walk g
-      let jump : Jump := ⟨g, known, ← r'.mkEqTrans (← foldValues r'.expr)⟩
+      let jump : Jump := ⟨g, known, ← r'.mkEqTrans (← foldValues r'.expr), (← get).family⟩
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
         | some i => s.jumps.modify i fun (n, flags, js) => (n, flags, js.push jump)
         | none => s.jumps.push (n, flags, #[jump]) }
       return
     if env.blocks.contains n then
       let g ← asLemma g
-      modify fun s => { s with opened := s.opened.push (n, g) }
+      modify fun s => { s with opened := s.opened.push (n, g, s.family) }
       return
   let l' ← normal l
   let l' ← l'.mkEqTrans (← foldValues l'.expr)
@@ -3512,7 +3519,7 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
 /-- The jump `g` with all that is known there. -/
 def jumpOf (g : MVarId) : SameM Jump := g.withContext do
   let known ← conditions
-  return ⟨g, known, ← settle known (← sides g).2⟩
+  return ⟨g, known, ← settle known (← sides g).2, 0⟩
 
 /-- The named values that are computed with an `if`, by all that is known: what each one is, and its name, with the
 proof that both are the same. Before that, what to put for a name when no `if` is left in its value, or for a variable
@@ -4029,15 +4036,18 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
         | none => false
       let r ← takeBranches flags (← sides j.goal).2
       r.mkEqTrans (← withWords common j r.expr (onlyNames := true))).getD (jumps.map (·.goal))
-  -- The jumps in groups, and what comes out of each with the others, if there are fewer then.
-  let joinedIn? (groups : Array (Array Jump)) : SameM (Option (Array MVarId)) := do
+  -- The jumps in groups, and what comes out of each with the others, if there are fewer then. `inMany` says how the
+  -- jumps of one group are joined. With `fewDone`, fewer than `manyJumps` of them are not tried with each other again.
+  let joinedIn? (groups : Array (Array Jump)) (inMany : Bool := many) (fewDone := false) :
+      SameM (Option (Array MVarId)) := do
     unless 1 < groups.size && groups.size < jumps.size do return none
     let before ← getMCtx
     let gaveUp := (← get).gaveUp
     let gs ← groups.flatMapM fun js => do
       if js.size < 2 then return js.map (·.goal)
-      else (← join js many).mapM fun g => withRoom do return (← g.intros).2
+      else (← join js inMany).mapM fun g => withRoom do return (← g.intros).2
     if gs.size < jumps.size then
+      if fewDone && gs.size < manyJumps then return some gs
       return some (← join (← gs.mapM fun g => withRoom (jumpOf g)) many)
     -- They are as many as before, and may only be written another way: the jumps are taken as they were.
     setMCtx before
@@ -4054,6 +4064,13 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   -- to the variables. Where these groups make nothing fewer, the attempts with all of the jumps would take minutes to be
   -- refused: the jumps are left apart. With one group they are tried.
   if many then
+    -- The jumps of one statement differ in what its own splits have decided, and can have sources of several shapes
+    -- that one statement is about all the same. They are few, so they are tried as in a small join. A statement often
+    -- hands on several, and without this each of them would stay a statement of its own, and so on at each join below.
+    let byFamily ← groupedBy (fun j => return #[mkNatLit j.family]) jumps
+    -- Where that leaves few, they are done: what is left is about different statements, which are large by now, and
+    -- attempts to join them were measured to take 390 s and to give nothing.
+    if let some gs ← joinedIn? byFamily false (fewDone := true) then return gs
     let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
     if let some gs ← joinedIn? byShape then return gs
     if 1 < byShape.size then
@@ -4245,8 +4262,8 @@ elab_rules : tactic
       Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
-        if let some (n, g) := (← get).opened.back? then
-          modify fun s => { s with opened := s.opened.pop }
+        if let some (n, g, family) := (← get).opened.back? then
+          modify fun s => { s with opened := s.opened.pop, family }
           prove n g
           continue
         let pending := (← get).jumps
@@ -4272,10 +4289,21 @@ elab_rules : tactic
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← Same.withRoom (Same.join jumps)
+        -- A goal that is left of one jump stays in that jump's family, unless others of it are left too: from here on
+        -- each of them is a statement of its own.
+        -- The goals of a jump are what its proof still leaves open: a join can have written the jump another way.
+        let reached ← jumps.mapM fun j => return (j.family, ← Meta.getMVars (.mvar j.goal))
+        let owners := goals.map fun g =>
+          let from' := reached.filter (·.2.contains g)
+          from'[0]?.bind fun (f, _) => if from'.all (·.1 == f) then some f else none
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
-        for g in goals do prove n g
+        for g in goals, owner in owners do
+          let kept := owner.filter fun f => (owners.filter (· == some f)).size == 1
+          let family := kept.getD ((← get).families + 1)
+          modify fun s => { s with family, families := max s.families family }
+          prove n g
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
