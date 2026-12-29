@@ -3588,12 +3588,16 @@ def comparesConstants (e : Expr) : Bool :=
 
 /-- `e` with `false` for a `!=` of two words that are both `0 + 0` or the like, and with the branch taken of an `if`
 on `true = false`. Once numbers and constants stand in place of words no fact mentions such a test any more, and a
-condition around it is not found among the facts. -/
+condition around it is not found among the facts.
+
+Without the congruence theorems: with those of `ite` each branch is visited under a new hypothesis, where nothing is
+kept of what was visited before, and `e` is a whole source. The congruence by arguments reaches the condition of an
+`ite` too. -/
 def computedTests (e : Expr) : MetaM Simp.Result := do
   unless (e.find? fun t => t.isAppOfArity ``bne 4 || comparesConstants t).isSome do return { expr := e }
   let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``bne_self_eq_false, ``Bool.true_eq_false,
     ``Bool.false_eq_true, ``ite_true, ``ite_false].foldlM (·.addConst ·) ({} : SimpTheorems)
-  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
+  let ctx ← Simp.mkContext {} (simpTheorems := #[rules])
   return (← simp e ctx).1
 
 /-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named
