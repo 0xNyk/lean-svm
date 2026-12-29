@@ -3128,6 +3128,14 @@ def decidedByValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
   modify fun s => { s with decided := s.decided.insert key f }
   return f
 
+/-- `e` with `false` for a `!=` of two words that are both `0 + 0` or the like. Once numbers stand in place of words no
+fact mentions such a test any more. -/
+def computedTests (e : Expr) : MetaM Simp.Result := do
+  unless (e.find? (·.isAppOfArity ``bne 4)).isSome do return { expr := e }
+  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``bne_self_eq_false].foldlM (·.addConst ·) ({} : SimpTheorems)
+  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
+  return (← simp e ctx).1
+
 /-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named
 value by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps
 know another answer. With `onlyNames` a word that has no name stays too. -/
@@ -3178,7 +3186,8 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
         | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
-  out.mkEqTrans (← byCommon kept out.expr)
+  out ← out.mkEqTrans (← byCommon kept out.expr)
+  out.mkEqTrans (← computedTests out.expr)
 
 /-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
 def withoutZeros (e : Expr) : MetaM Simp.Result := do
