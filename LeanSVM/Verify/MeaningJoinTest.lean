@@ -1161,6 +1161,19 @@ example (m p q c d b x y v1 v3 v0 v61 : UInt64) (ptr : Ptr)
     (storeU64 ptr 0 1 >>= fun _ => storeU64 ptr 8 b) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+-- The names `value` are what says which word a name stands for.
+set_option linter.unusedVariables false in
+/-- The same with both differences written the other way round: the 0 is in the branch where the test holds. -/
+example (m p q c d b x y v1 v3 v0 v61 : UInt64) (ptr : Ptr)
+    (value : (if p < q then 0 else p - q) = x)
+    (value : (if q ≤ p then 0 else q - p) = y)
+    (_big : (100 : UInt64) ≤ m * x)
+    (_no : ¬c ≤ if (if (if d ≤ v1 then v1 else v3) ≤ v0 then v1 else v3) ≤ v61 then v1 else v3)
+    (_yes : c ≤ if (if (if (if (100 : UInt64) ≤ m * y then b else d) ≤ v1 then v1 else v3) ≤ v0 then v1 else v3) ≤ v61
+      then v1 else v3) :
+    (storeU64 ptr 0 1 >>= fun _ => storeU64 ptr 8 b) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 -- A word that a fact says is 0 is put into the products.
 example (m b c d y : UInt64) (ptr : Ptr) (_zero : y = 0) (_no : ¬c ≤ d)
     (_yes : c ≤ if (100 : UInt64) ≤ m * y then b else d) :
