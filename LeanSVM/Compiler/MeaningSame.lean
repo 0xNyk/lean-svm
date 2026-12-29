@@ -1655,6 +1655,27 @@ def furtherConditions (known others : Array Fact) : SameM (Array Fact) := do
     if open? && !(known.any (·.cond == t)) then out := out.push (← factBy t h)
   return out
 
+/-- The words that the facts bound by each other, `a ≤ b` and `b ≤ a`: what to write for what, and the proof that both
+are the same. -/
+def boundedByEachOther (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := do
+  let mut bounds : Array (Expr × Expr × Expr) := #[]
+  for f in known do
+    if f.holds then
+      let some (t, _, a, b) := f.cond.app4? ``LE.le | continue
+      if t.isConstOf ``UInt64 then bounds := bounds.push (a, b, ← mkOfEqTrue f.proof)
+    else
+      let some (t, _, a, b) := f.cond.app4? ``LT.lt | continue
+      if t.isConstOf ``UInt64 then
+        let h ← mkAppM ``Iff.mp #[mkApp2 (mkConst ``UInt64.not_lt) a b, ← mkOfEqFalse f.proof]
+        bounds := bounds.push (b, a, h)
+  let mut out := #[]
+  for (a, b, h) in bounds, i in [0:bounds.size] do
+    let some (_, _, h') := (bounds.extract 0 i).find? fun (a', b', _) => a' == b && b' == a | continue
+    let same ← mkAppM ``UInt64.le_antisymm #[h, h']
+    -- A word that is written with the other one is replaced by it.
+    if (a.find? (· == b)).isSome then out := out.push (a, b, same) else out := out.push (b, a, ← mkEqSymm same)
+  return out
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
@@ -1689,6 +1710,13 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let known := given.filter (!hasIf ·) ++ settled
   for f in known do
+    if let some h ← wrong? (known ++ given) f then return ← close h
+  -- The difference of two words that are the same is 0, which the arithmetic does not see inside a product.
+  let equal ← boundedByEachOther known
+  for f in known do
+    unless equal.any fun (x, _, _) => (f.cond.find? (· == x)).isSome do continue
+    let c ← settle (known.filter (·.proof != f.proof)) f.cond (values ++ equal)
+    let f := { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
     if let some h ← wrong? (known ++ given) f then return ← close h
   -- Only where the goal would be left open otherwise, and nothing is split on what is found.
   if full then

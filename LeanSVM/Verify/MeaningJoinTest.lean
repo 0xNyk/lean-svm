@@ -1039,4 +1039,20 @@ example (a b c d e f : UInt64) (_h0 : b + e ≤ a + f) (_h1 : a + d ≤ e + b) (
   fail_if_success svm_same [] [] []
   exact same ()
 
+/-! Two words that bound each other are the same, so their difference is 0, also inside a product. -/
+
+example (a b x : UInt64) (_h1 : a ≤ b) (_h2 : b ≤ a) (_h3 : 10000000000 ≤ x * (b - a)) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-- One bound is a comparison that does not hold. -/
+example (a b x : UInt64) (_h1 : a ≤ b) (_h2 : ¬a < b) (_h3 : 10000000000 ≤ (x * (b - a)) >>> (32 : UInt64)) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-- The difference is a choice. -/
+example (a b x : UInt64) (_h1 : a ≤ b) (_h2 : b ≤ a) (_h3 : 10000000000 ≤ x * (if a ≤ b then b - a else 0)) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
