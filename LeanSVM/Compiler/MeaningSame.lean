@@ -455,6 +455,8 @@ structure State where
   lemmas : Array (MVarId × MVarId) := #[]
   /-- Why attempts at a join failed, other than by their budget. -/
   failed : Array MessageData := #[]
+  /-- How many joins have left their jumps apart because their room was used up. -/
+  gaveUp : Nat := 0
   /-- The source of a jump in its settled form, or that there is none to work with. A split joins the same jumps again,
   and what did not work at the first of these joins does not work at the next. -/
   settled : Std.HashMap JumpKey (Option Simp.Result) := {}
@@ -3771,11 +3773,28 @@ def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (
     | none => groups := groups.push (k, #[j])
   return groups.map (·.2)
 
+mutual
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. With `many`, those at the same place in the source are joined first,
-and so are the statements that come out of them: there are few of these, but they are still about all of the jumps. -/
+and so are the statements that come out of them: there are few of these, but they are still about all of the jumps.
+
+The join has room of its own as a whole, too, which refused attempts use up. Where that runs out, nothing of this join
+is left and each jump is a statement of its own: a merge that is missed costs time, not truth. What joins of fewer
+jumps made before stays, since these are what such a join is then asked about. -/
 partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) : SameM (Array MVarId) := do
   checkBudget
+  let started ← IO.monoMsNow
+  let saved ← show TacticM _ from saveState
+  tryCatchRuntimeEx (withRoom (joinAttempts jumps many)) fun e => do
+    unless e.isMaxHeartbeat do throw e
+    show TacticM _ from saved.restore
+    modify fun s => { s with gaveUp := s.gaveUp + 1 }
+    trace[svm.same] "out of room after {(← IO.monoMsNow) - started} ms: {jumps.size} jumps are left apart"
+    return jumps.map (·.goal)
+
+/-- What `join` tries, within its room. -/
+partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarId) := do
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
   let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
     let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
@@ -3841,12 +3860,16 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
   let joinedIn? (groups : Array (Array Jump)) : SameM (Option (Array MVarId)) := do
     unless 1 < groups.size && groups.size < jumps.size do return none
     let before ← getMCtx
-    let gs ← groups.flatMapM fun js => withRoom do
-      if js.size < 2 then return js.map (·.goal) else (← join js many).mapM fun g => return (← g.intros).2
+    let gaveUp := (← get).gaveUp
+    let gs ← groups.flatMapM fun js => do
+      if js.size < 2 then return js.map (·.goal)
+      else (← join js many).mapM fun g => withRoom do return (← g.intros).2
     if gs.size < jumps.size then
-      return some (← withRoom do join (← gs.mapM jumpOf) many)
+      return some (← join (← gs.mapM fun g => withRoom (jumpOf g)) many)
     -- They are as many as before, and may only be written another way: the jumps are taken as they were.
     setMCtx before
+    -- A group that ran out of room would do so again in every attempt with all of the jumps.
+    if (← get).gaveUp != gaveUp then return some (jumps.map (·.goal))
     return none
   -- Some can be at the same place in the source and the others at another one: then only their sources are the same up
   -- to the variables. An attempt with all of them would take minutes to be refused.
@@ -3894,9 +3917,9 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
   if let some gs ← joinedIn? bySource then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
-    let side (holds : Bool) : SameM (Array MVarId) := withRoom do
+    let side (holds : Bool) : SameM (Array MVarId) := do
       let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none) many
-      gs.mapM fun g => return (← g.intros).2
+      gs.mapM fun g => withRoom do return (← g.intros).2
     let gs := (← side true) ++ (← side false)
     if h : gs.size = 2 then
       let yes ← withRoom (jumpOf gs[0])
@@ -3909,6 +3932,8 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
                 if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
   return jumps.map (·.goal)
+
+end
 
 end Same
 
