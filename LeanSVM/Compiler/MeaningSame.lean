@@ -471,6 +471,9 @@ structure State where
   /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
+  /-- What `withDecided` has made of a jump, by the variables of its goal, its source and the proofs of its facts. A
+  join asks again for each of the jumps at every level. -/
+  jumpDecided : Std.HashMap (Array FVarId × Expr × Array Expr) (Array Fact × Option Simp.Result) := {}
   /-- What has been found to be contradictory, by the last of its statements. -/
   learned : Std.HashMap Expr (Array Learned) := {}
 
@@ -2672,11 +2675,16 @@ def valueOfOne? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (e
     MetaM (Option (Expr × Array Expr)) := do
   for e in es do
     unless (e.isAppOf ``ite || e.isFVar) && !mentions (!common ·) e do continue
-    let proofs ← (goals.zip es).mapM fun (g, e') => g.withContext do
-      if e == e' then return some (← mkEqRefl e)
-      let r ← env.settle (← conditions) e
-      if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq e e')) else return none
-    if proofs.all (·.isSome) then return some (e, proofs.filterMap id)
+    let mut proofs := #[]
+    -- One jump where it is not is enough: the others are not looked at.
+    for g in goals, e' in es do
+      let some h ← g.withContext do
+        if e == e' then return some (← mkEqRefl e)
+        let r ← env.settle (← conditions) e
+        if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq e e')) else return none
+        | break
+      proofs := proofs.push h
+    if proofs.size == goals.size then return some (e, proofs)
   return none
 
 /-- The term of which the terms `ts` of the jumps are instances: at a place where they differ, or where one of them has
@@ -2904,6 +2912,11 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
         else kept := kept.push (es, x)
+        -- A value that stays and that only the source has ends the statement, see below: nothing more is looked for.
+        if kept.back?.any (·.2 == x) && (l.find? (· == x)).isNone && (r.find? (· == x)).isSome then
+          for g in goals, e in es do g.withContext do
+            trace[svm.same] "{((bindParts? l).elim l (·.1)).getAppFn}: only on one side: {e}"
+          return none
       vars := kept
       -- One can be written with another that was chosen before it.
       body := body.replace fun t => if t.isMVar then (chosen.find? (·.2.1 == t)).map (·.2.2.1) else none
@@ -3558,9 +3571,18 @@ def knownFor (known : Array Fact) (e : Expr) : SameM (Array Fact) := do
 
 /-- The jump `j` with the conditions decided that its source still asks in other words than they are known. -/
 def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
-  let known ← knownFor j.known j.source.expr
-  if known.size == j.known.size then return j
-  return { j with known, source := ← j.source.mkEqTrans (← settle known j.source.expr) }
+  let key := ((← getLCtx).getFVarIds, j.source.expr, j.known.map (·.proof))
+  let (known, settled) ← match (← get).jumpDecided[key]? with
+    | some found => pure found
+    | none =>
+      -- Under less than the whole limit of `byWords?` a "no" is not to be kept.
+      let short := (← heartbeatsLeft).any (· < 200 * 1000 * 1000)
+      let known ← knownFor j.known j.source.expr
+      let settled ← if known.size == j.known.size then pure none else some <$> settle known j.source.expr
+      unless short do modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
+      pure (known, settled)
+  let some r := settled | return j
+  return { j with known, source := ← j.source.mkEqTrans r }
 
 /-- A condition on the arguments that is known at every jump, and is true at some and false at others. For each jump
 the condition with its arguments, and what is known about it. -/
