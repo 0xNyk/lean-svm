@@ -347,6 +347,9 @@ theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @it
   cases Subsingleton.elim i j
   rfl
 
+theorem decide_instance (p : Prop) (i j : Decidable p) : @decide p i = @decide p j := by
+  rw [Subsingleton.elim i j]
+
 -- A fact may name a word where another one has what the condition says that it is.
 theorem written64 (x y k : UInt64) : (if x = k then x else y) = if x = k then k else y := by
   split
@@ -793,16 +796,30 @@ def constantIf? (e : Expr) : MetaM (Option Simp.Result) := do
     return some { expr := a[4]!, proof? := ← app ``ite_known_false (a.map some |>.push h) }
   return none
 
-/-- The `if` with the usual instance, where its own is still about a condition with an `if` on `true` or `false` in it.
-Both conditions are the same by computing, and then `simp` keeps the instance. -/
+/-- Whether `e` decides a comparison of two words. -/
+def comparesWords (e : Expr) : Bool :=
+  [``UInt64.decLe, ``UInt64.decLt, ``instDecidableEqUInt64].any (e.isAppOfArity · 2)
+
+/-- The two words that `e` compares, a condition or what decides it. -/
+def comparedWords (e : Expr) : Array Expr := e.getAppArgs.extract (e.getAppNumArgs - 2)
+
+/-- The `if` or `decide` with the usual instance, where its own is still about a condition with an `if` on `true` or
+`false` in it, or compares words that are written in another way: with a definition that is unfolded in the condition.
+Both conditions are the same by computing, and then `simp` keeps the instance. A join would put variables into only one
+of them. -/
 def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
-  unless e.isAppOfArity ``ite 5 do return none
-  let a := e.getAppArgs
+  let isIf := e.isAppOfArity ``ite 5
+  unless isIf || e.isAppOfArity ``Decidable.decide 2 do return none
+  -- The condition and its instance, as the two last arguments before the branches.
+  let a := if isIf then e.getAppArgs else #[mkConst ``Bool] ++ e.getAppArgs
   let constant (t : Expr) : Bool := t.isAppOfArity ``ite 5 && (t.getArg! 1).eq?.any fun (_, b, t) =>
     t.isConstOf ``true && (b.isConstOf ``true || b.isConstOf ``false)
-  if (a[2]!.find? constant).isNone then return none
+  let other := comparesWords a[2]! && !a[1]!.hasLooseBVars && comparedWords a[1]! != comparedWords a[2]!
+  if !other && (a[2]!.find? constant).isNone then return none
   let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
   if inst == a[2]! then return none
+  if !isIf then
+    return some { expr := mkApp2 e.getAppFn a[1]! inst, proof? := mkApp3 (mkConst ``decide_instance) a[1]! a[2]! inst }
   let proof ← app ``ite_instance #[a[0]!, a[1]!, a[2]!, inst, a[3]!, a[4]!]
   return some { expr := mkAppN e.getAppFn (a.set! 2 inst), proof? := proof }
 
@@ -1076,7 +1093,9 @@ def Env.normal (env : Env) (e : Expr) (whole := false) (copies := true) : MetaM 
     | .visit r => return .visit (← stated e r)
     | .continue (some r) => return .continue (some (← stated e r))
     | step => return step
-  let methods := { methods with post := fun e => do explicit e (← methods.post e) }
+  let methods := { methods with post := fun e => do
+    if let some r ← withUsualInstance? e then return .visit r
+    explicit e (← methods.post e) }
   let methods := { methods with pre := fun e => do
     match ← explicit e (← stopEarly env.defs whole copies e) with
     | .continue none => explicit e (← methods.pre e)
@@ -2075,6 +2094,12 @@ partial def generalize (common : FVarId → Bool) (es : Array Expr) (expected : 
     else if es.all fun x => x.isApp && x.getAppFn == e.getAppFn && x.getAppNumArgs == n then
       (List.range n).foldlM (init := e.getAppFn) fun f i => do
         let domain : MetaM Expr := do return (← whnf (← inferType f)).bindingDomain!
+        -- What decides a comparison compares the words of the condition beside it, and has no variables of its own.
+        if es.all (comparesWords <| ·.getAppArgs[i]!) then
+          let own := e.getAppArgs[i]!.getAppFn
+          let c := (← domain).appArg!
+          if es.all (·.getAppArgs[i]!.getAppFn == own) && [``LE.le, ``LT.lt, ``Eq].any (c.isAppOf ·) then
+            return .app f (mkAppN own (comparedWords c))
         return .app f (← generalize common (es.map (·.getAppArgs[i]!)) domain)
     else if (e.getAppFn.isLambda || e.getAppFn.isBVar) && es.all (·.isApp) then
       pure (.app (← generalize common (es.map (·.appFn!))) (← generalize common (es.map (·.appArg!))))

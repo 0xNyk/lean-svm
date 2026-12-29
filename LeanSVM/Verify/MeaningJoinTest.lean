@@ -845,4 +845,19 @@ example (a b c : UInt64) (p : Ptr) (implied : ¬a = 0 → b = c) (_h : ¬(a = 0 
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+/-- What `a` has more than `b`. -/
+@[inline] def above (a b : UInt64) : UInt64 := if b ≤ a then a - b else 0
+
+/-! Once `above` is unfolded in a condition, what decides the condition compares the unfolded words as well. A name for
+`above x k` could otherwise be put into only one of the two. -/
+
+open Lean Meta Compiler.Meaning in
+run_meta do
+  let e ← Elab.Term.TermElabM.run' <| Elab.Term.elabTermAndSynthesize (← `(fun x k m : UInt64 =>
+    @decide ((if k ≤ x then x - k else 0) ≤ m) (UInt64.decLe (above x k) m))) none
+  lambdaTelescope e fun _ e => do
+    let some r ← Same.withUsualInstance? e | throwError "the instance is still about `above x k`"
+    check (← r.getProof)
+    if r.expr.getUsedConstants.contains ``above then throwError "{r.expr}"
+
 end LeanSVM.Verify.MeaningJoinTest
