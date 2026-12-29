@@ -1253,4 +1253,17 @@ run_meta byItself ``trueSide true
 run_meta byItself ``falseSides false
 run_meta byItself ``openSide none
 
+set_option linter.unusedVariables false in
+/-- The word that is written out stands in a difference, and no condition compares it. -/
+example (q0 s0 c0 d0 e f g h i j x y z k : UInt64) (p : Ptr) (q s c d n : UInt64)
+    (value : (if e = 0 then q0 else if e * 10000000000 = f * g then e else e + 1) = q)
+    (value : (if h ≤ i then s0 else j) = s)
+    (value : (if c0 ≤ d0 then c0 else d0) = c)
+    (value : (if d0 ≤ j then d0 else j) = d)
+    (value : (if q * 10000000000 = s * (if c ≤ d then d - c else 0) then q else q + 1) = n)
+    (_h1 : z ≤ k) (_h2 : ¬x - n ≤ y)
+    (_h3 : (if z ≤ k then x - (if q * 10000000000 = if c ≤ d then s * (d - c) else 0 then q else q + 1) else y) ≤ y) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
