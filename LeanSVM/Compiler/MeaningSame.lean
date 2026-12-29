@@ -1790,13 +1790,13 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
-/-- Where `a` and `b` differ, followed down while they differ in one operand only and not into an `if`. -/
-partial def oneDifference (a b : Expr) : Expr × Expr :=
-  if a.isApp && b.isApp && !a.isAppOf ``ite && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
-    match (a.getAppArgs.zip b.getAppArgs).filter fun (x, y) => x != y with
-    | #[(x, y)] => oneDifference x y
-    | _ => (a, b)
-  else (a, b)
+/-- The first place, without going into an `if`, where `a` has a name and `b` has an `if`. -/
+partial def namedAndComputed? (a b : Expr) : Option (Expr × Expr) :=
+  if a == b then none
+  else if a.isFVar then (if (b.find? (·.isAppOf ``ite)).isSome then some (a, b) else none)
+  else if a.isApp && b.isApp && !a.isAppOf ``ite && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
+    (a.getAppArgs.zip b.getAppArgs).findSome? fun (x, y) => namedAndComputed? x y
+  else none
 
 /-- `u` written with the names that `w` has: a name that `w` does not have stands for its value, and a value that has a
 name in `w` stands as that name. -/
@@ -1818,18 +1818,20 @@ def inNamesOf (w u : Expr) : MetaM Simp.Result := do
     out ← out.mkEqTrans (← replaceBy #[(.fvar y, v, h)] out.expr)
   return out
 
-/-- The proof of `False` from two facts that deny each other except for one word, which one writes by its name and the
-other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`, or the same with the other one denied. Only the tests
-in that word are split on. Once all values are put in, as `closeOrFailAs` does, the splits can go to tests of words
-that both facts only mention. -/
+/-- The proof of `False` from two facts that deny each other except for how words are written, where one writes a word
+by its name and the other by what it computes: `¬a ≤ a + m` beside `a ≤ a + min x y`, or the same with the other one
+denied. Only the tests in that word are split on. Once all values are put in, as `closeOrFailAs` does, the splits can go
+to tests of words that both facts only mention.
+
+With that word written the same in all facts, what else differs can be decided by the facts, as they are. -/
 def deniedByName? : SameM (Option Expr) := do
   let facts ← conditions
+  let trivial := mkConst ``True.intro
   for named in facts do
     for computed in facts do
       unless named.holds != computed.holds && named.cond != computed.cond &&
         named.cond.getAppFn == computed.cond.getAppFn do continue
-      let (u, w) := oneDifference named.cond computed.cond
-      unless u.isFVar && (w.find? (·.isAppOf ``ite)).isSome do continue
+      let some (u, w) := namedAndComputed? named.cond computed.cond | continue
       unless ← isWord u do continue
       let written ← inNamesOf w u
       -- What says the same is computed from the same words.
@@ -1837,13 +1839,23 @@ def deniedByName? : SameM (Option Expr) := do
       if written.expr == u || (collectFVars {} written.expr).fvarIds.any (!wanted.contains ·) then continue
       let some same ← tryCatchRuntimeEx (sameNumber? #[] written.expr w 6 (reduce := true)) fun _ => return none
         | continue
-      let motive ← kabstract named.cond u
-      unless motive.instantiate1 w == computed.cond do continue
-      let motive := Expr.lam `z (← inferType u) motive .default
-      let conds ← mkCongrArg motive (← mkEqTrans (← written.getProof) same)
-      let impossible ← mkEqTrans (← mkEqTrans (← mkEqSymm named.proof) conds) computed.proof
-      let trivial := mkConst ``True.intro
-      return some (← if named.holds then mkEqMP impossible trivial else mkEqMPR impossible trivial)
+      let same ← mkEqTrans (← written.getProof) same
+      let type ← inferType u
+      -- `f` with `w` for `u`.
+      let rewritten (f : Fact) : SameM Fact := do
+        let motive ← kabstract f.cond u
+        unless motive.hasLooseBVars do return f
+        let conds ← mkCongrArg (.lam `z type motive .default) same
+        return { f with cond := motive.instantiate1 w, proof := ← mkEqTrans (← mkEqSymm conds) f.proof }
+      let named' ← rewritten named
+      let mut other := computed
+      if named'.cond != other.cond then
+        let known ← facts.filterM fun f => return f.proof != named.proof && f.proof != computed.proof
+        let c ← settle (← known.mapM rewritten) other.cond
+        other := { other with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) other.proof }
+      unless named'.cond == other.cond do continue
+      let impossible ← mkEqTrans (← mkEqSymm named'.proof) other.proof
+      return some (← if named'.holds then mkEqMP impossible trivial else mkEqMPR impossible trivial)
   return none
 
 /-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
