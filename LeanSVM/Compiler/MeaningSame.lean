@@ -1846,9 +1846,82 @@ def deniedByName? : SameM (Option Expr) := do
       return some (← if named.holds then mkEqMP impossible trivial else mkEqMPR impossible trivial)
   return none
 
+/-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
+ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` is not 0 when `e` is 0 without it. If that
+word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0. -/
+def zeroWord? : SameM (Option (Expr × Expr)) := do
+  let zero ← mkNumeral (mkConst ``UInt64) 0
+  let word (e : Expr) : MetaM Bool := return e.isFVar && (← inferType e).isConstOf ``UInt64
+  let facts ← conditions
+  for f in facts do
+    unless f.holds do continue
+    let some (_, a, b) := f.cond.eq? | continue
+    if b.nat? == some 0 then
+      if ← word a then return some (a, ← mkOfEqTrue f.proof)
+  -- The words that are not 0.
+  let mut nonzero : Std.HashMap Expr Expr := {}
+  for f in facts do
+    unless f.holds do continue
+    let some (t, _, k, e) := f.cond.app4? ``LE.le | continue
+    unless t.isConstOf ``UInt64 && k.nat?.getD 0 != 0 && (e.find? (·.isAppOf ``HMul.hMul)).isSome do continue
+    for id in (collectFVars {} e).fvarIds do
+      let v := mkFVar id
+      unless ← word v do continue
+      let without ← kabstract e v
+      let r ← normal (without.instantiate1 zero)
+      unless r.expr.nat? == some 0 do continue
+      let not ← mkDecideProof (mkNot (← mkAppM ``LE.le #[k, r.expr]))
+      let proof ← withLocalDeclD `h (← mkEq v zero) fun h => do
+        let same ← mkCongrArg (.lam `z (mkConst ``UInt64) without .default) h
+        let same ← mkExpectedTypeHint (← mkEqTrans same (← r.getProof)) (← mkEq e r.expr)
+        mkLambdaFVars #[h] (mkApp not (← mkAppM ``le_of_le_of_eq #[← mkOfEqTrue f.proof, same]))
+      nonzero := nonzero.insert v proof
+  if nonzero.isEmpty then return none
+  -- The values that are 0 on one side of a test: the test, whether it holds where they are not, and what they are then.
+  let mut sides : Array (Expr × Expr × Bool × Expr × Expr) := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, i, x) := (← instantiateMVars d.type).eq? | continue
+    unless i.isAppOfArity ``ite 5 && (← word x) do continue
+    let a := i.getAppArgs
+    let is0 (e : Expr) := e.nat? == some 0
+    if is0 a[4]! then sides := sides.push (x, a[1]!, true, a[3]!, d.toExpr)
+    else if is0 a[3]! then sides := sides.push (x, a[1]!, false, a[4]!, d.toExpr)
+  -- `i = live` where the test goes that way, and `i = 0` where it does not.
+  let branch (equation h : Expr) (holds : Bool) : MetaM Expr := do
+    let some (_, i, _) := (← instantiateMVars (← inferType equation)).eq? | throwError "svm_same: no value"
+    let a := i.getAppArgs
+    mkAppOptM (if holds then ``if_pos else ``if_neg) #[a[1]!, a[2]!, h, a[0]!, a[3]!, a[4]!]
+  for (v, c, holds, live, equation) in sides do
+    let some vne := nonzero[v]? | continue
+    let said := if holds then c else mkNot c
+    let other := if holds then mkNot c else c
+    let test ← withLocalDeclD `h other fun h => do
+      let same ← mkEqTrans (← mkEqSymm equation) (← branch equation h (!holds))
+      mkLambdaFVars #[h] (mkApp vne same)
+    let test ← if holds then mkAppM ``Classical.byContradiction #[test] else pure test
+    let test ← mkExpectedTypeHint test said
+    let liveZero ← mkEq live zero
+    let liveNot ← withLocalDeclD `h liveZero fun h => do
+      let same ← mkEqTrans (← mkEqSymm equation) (← mkEqTrans (← branch equation test holds) h)
+      mkLambdaFVars #[h] (mkApp vne same)
+    let base := #[← factOf c test holds, ← factOf liveZero liveNot false]
+    for (u, c', holds', _, equation') in sides do
+      if u == v then continue
+      -- That the test of `u` goes the way where `u` is not 0 cannot be.
+      let assumed := if holds' then c' else mkNot c'
+      let found ← withLocalDeclD `h assumed fun h => do
+        let some wrong ← wrongNumbers? (base.push (← factOf c' h holds')) true | return none
+        return some (← mkLambdaFVars #[h] wrong)
+      let some no := found | continue
+      let no ← if holds' then pure no else mkAppM ``Classical.byContradiction #[no]
+      let same ← branch equation' no (!holds')
+      return some (u, ← mkEqTrans (← mkEqSymm equation') same)
+  return none
+
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
-def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
+partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   if let some wrong ← deniedByName? then
     learn wrong
@@ -1863,7 +1936,14 @@ def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
     let rules (env : Env) := env.rules.setSimpTheorems (env.rules.simpTheorems.push zero)
     -- What is printed is what was to be proved, not `False`.
     try withTheReader Env (fun env => { env with rules := rules env }) (closeOrFailAs true m splits)
-    catch _ => throwTacticEx `svm_same g "values differ"
+    catch _ =>
+      s.restore
+      -- Only now: a word that is 0 is put in everywhere, and all is done once more.
+      try
+        let some (u, h) ← zeroWord? | throwError "svm_same: no word is 0"
+        let (h, m') ← (← m.assert `h (← mkEq u (← mkNumeral (mkConst ``UInt64) 0)) h).intro1
+        closeOrFail (← subst m' h) splits
+      catch _ => throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)
