@@ -856,7 +856,8 @@ def comparesWords (e : Expr) : Bool :=
 def comparedWords (e : Expr) : Array Expr := e.getAppArgs.extract (e.getAppNumArgs - 2)
 
 /-- The `if` or `decide` with the usual instance, where its own is still about a condition with an `if` on `true` or
-`false` in it, or compares words that are written in another way: with a definition that is unfolded in the condition.
+`false` in it, or has a variable that the condition has lost, or compares words that are written in another way: with a
+definition that is unfolded in the condition.
 Both conditions are the same by computing, and then `simp` keeps the instance. A join would put variables into only one
 of them. -/
 def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
@@ -867,7 +868,9 @@ def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
   let constant (t : Expr) : Bool := t.isAppOfArity ``ite 5 && (t.getArg! 1).eq?.any fun (_, b, t) =>
     t.isConstOf ``true && (b.isConstOf ``true || b.isConstOf ``false)
   let other := comparesWords a[2]! && !a[1]!.hasLooseBVars && comparedWords a[1]! != comparedWords a[2]!
-  if !other && (a[2]!.find? constant).isNone then return none
+  let kept := (collectFVars {} a[1]!).fvarSet
+  let lost := !a[1]!.hasLooseBVars && (a[2]!.find? fun t => t.isFVar && !kept.contains t.fvarId!).isSome
+  if !other && !lost && (a[2]!.find? constant).isNone then return none
   let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
   if inst == a[2]! then return none
   if !isIf then

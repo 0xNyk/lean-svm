@@ -751,6 +751,41 @@ theorem leastOfOnce : leastOfPaths = fun k a b p => (do
 
 run_meta oneStatement ``leastOfOnce ``storeLeastOf
 
+structure Kept where
+  a : UInt64
+  x : UInt64
+
+def storeKept (a : UInt64) (p : Ptr) : SolanaM Unit := do
+  let c ← loadU64 p 56
+  if a ≤ c then storeU64 p 0 (if a ≤ 5 then 1 else 3) else storeU64 p 16 a
+
+/-- Each path reads a word `x` that the block does not get. -/
+def lostPaths (k : UInt64) (p : Ptr) : SolanaM Unit := do
+  if k = 0 then do
+    let x ← loadU64 p 24
+    let a ← loadU64 p 32
+    if x ≤ 5 then storeKept a p else SolanaM.fail 3
+  else do
+    let x ← loadU64 p 40
+    let a ← loadU64 p 48
+    if x ≤ 5 then (if a ≤ 5 then SolanaM.fail 4 else storeKept a p) else SolanaM.fail 3
+
+/-- The source does not need `x` after its test either, but what decides its next condition is still about a record with
+`x` in it. One of the paths also knows that `a` is not small. -/
+theorem lostOnce : lostPaths = fun k p => (do
+    let x ← if k = 0 then loadU64 p 24 else loadU64 p 40
+    let a ← if k = 0 then loadU64 p 32 else loadU64 p 48
+    if x ≤ 5 then
+      if k ≠ 0 ∧ a ≤ 5 then SolanaM.fail 4
+      let c ← loadU64 p 56
+      @ite _ (a ≤ c) (inferInstanceAs (Decidable ((Kept.mk a x).a ≤ c)))
+        (storeU64 p 0 (if a ≤ 5 then 1 else 3)) (storeU64 p 16 a)
+    else SolanaM.fail 3) := by
+  funext k p
+  svm_same [lostPaths, storeKept] [] []
+
+run_meta oneStatement ``lostOnce ``storeKept
+
 /-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
 there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
 def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
