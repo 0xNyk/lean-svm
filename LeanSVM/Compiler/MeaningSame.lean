@@ -3579,7 +3579,8 @@ def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
       let settled ← if known.size == j.known.size then pure none else some <$> settle known j.source.expr
       -- Under less than the whole limit of `byWords?` a "no" is not to be kept. The room only gets smaller, so what is
       -- left now says it for all that was asked.
-      unless (← heartbeatsLeft).any (· < 200 * 1000 * 1000) do modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
+      unless (← heartbeatsLeft).any (· < 200 * 1000 * 1000) do
+        modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
       pure (known, settled)
   let some r := settled | return j
   return { j with known, source := ← j.source.mkEqTrans r }
