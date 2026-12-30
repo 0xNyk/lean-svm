@@ -285,6 +285,7 @@ def zeroKnownSource (s y : UInt64) (p : Ptr) : SolanaM Unit := do
   if s = 0 then (if v = 0 then pure () else SolanaM.fail 130) else pure ()
   if y = (if s = 0 then 0 else v) then pure () else SolanaM.fail 130
 
+set_option svm_same.checkSteps 5000 in
 example : zeroKnown = zeroKnownSource := by
   funext s y p
   svm_same [zeroKnown, both] [] []
@@ -1555,3 +1556,24 @@ run_elab do
       discard <| LeanSVM.Compiler.Meaning.Same.wrongNumbers? #[fact]
       let used := (← IO.getNumHeartbeats) - start
       if used > 10000000 then throwError "the number search walked the word: {used} heartbeats"
+
+/-! The handler language unfolds the program's constants in conditions and leaves their instances as they were. A later
+step that puts one term for another reaches the condition only, and the two no longer agree: the kernel refuses the
+proof, or unfolds the arithmetic for minutes. So `svm_same` exchanges the instances when it unfolds a body. -/
+
+def scale : UInt64 := 1000000
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `a word fun a => do
+  Lean.Meta.withLocalDeclD `x word fun x => do
+  Lean.Meta.withLocalDeclD `z word fun z => do
+    let product ← Lean.Meta.mkMul x (Lean.toExpr (1000000 : UInt64))
+    let named ← Lean.Meta.mkMul x (Lean.mkConst ``scale)
+    let condition ← Lean.Meta.mkEq a product
+    let stale ← Lean.Meta.mkAppM ``instDecidableEqUInt64 #[a, named]
+    let e ← Lean.Meta.mkAppOptM ``ite #[word, condition, stale, a, x]
+    let exchanged := (← LeanSVM.Compiler.Meaning.Same.usualEverywhere e).expr
+    let rewritten (t : Lean.Expr) := t.replace fun s => if s == product then some z else none
+    if ← Lean.Meta.isTypeCorrect (rewritten e) then throwError "the fixture no longer shows the fault"
+    unless ← Lean.Meta.isTypeCorrect (rewritten exchanged) do throwError "the instance was not exchanged"

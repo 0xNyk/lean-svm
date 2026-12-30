@@ -17,6 +17,13 @@ register_option svm_same.skipPlain : Bool := {
   defValue := false
   descr := "for tests only: svm_same leaves out its first attempt, with the plain joins" }
 
+/-- For finding what makes a long proof slow: the kernel checks the proof of each rewriting step as it is made, and
+a line is written at once for one that it refuses or that takes more than this many milliseconds. `0` checks nothing
+before the lemmas. -/
+register_option svm_same.checkSteps : Nat := {
+  defValue := 0
+  descr := "check each rewriting step of svm_same in the kernel as it is made, and name those that take longer (ms)" }
+
 namespace LeanSVM.Compiler.Meaning
 
 /-- Every word is at most the largest one. -/
@@ -901,7 +908,12 @@ def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
   let other := comparesWords a[2]! && !a[1]!.hasLooseBVars && comparedWords a[1]! != comparedWords a[2]!
   let kept := (collectFVars {} a[1]!).fvarSet
   let lost := !a[1]!.hasLooseBVars && (a[2]!.find? fun t => t.isFVar && !kept.contains t.fvarId!).isSome
-  if !other && !lost && (a[2]!.find? constant).isNone then return none
+  -- The instance can also name a form that the condition no longer has: a constant where the condition has its value.
+  -- The kernel then compares the two forms by unfolding, which may not end.
+  let stale ← if a[1]!.hasLooseBVars || a[2]!.hasLooseBVars then pure false else do
+    let named := (← instantiateMVars (← inferType a[2]!)).appArg!
+    pure !(← withReducible (isDefEq named a[1]!))
+  if !stale && !other && !lost && (a[2]!.find? constant).isNone then return none
   let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
   if inst == a[2]! then return none
   if !isIf then
@@ -1108,6 +1120,15 @@ def isDescription (e : Expr) : MetaM Bool := do
     | _, _ => false
   return anyFunction ctor.numParams ctor.type
 
+/-- `e` with the instance of every condition the usual one for that condition, in all parts of `e`. -/
+def usualEverywhere (e : Expr) : MetaM Simp.Result := do
+  let ctx ← Simp.mkContext (config := { zeta := false, beta := false, eta := false, iota := false, proj := false })
+    (simpTheorems := #[]) (congrTheorems := ← getSimpCongrTheorems)
+  let post (t : Expr) : SimpM Simp.Step := do
+    if let some r ← withUsualInstance? t then return .done r
+    return .continue
+  return (← Simp.main e ctx (methods := { post })).1
+
 /-- Does not go below what is not decided yet: the arms of a match or `if` on an unknown value, and what
 follows an operation. The walk comes there with less left open. -/
 def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Step := do
@@ -1139,7 +1160,12 @@ def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Ste
   -- By delta: its equation would have `simp` check the proof that it takes, which computes the source.
   if e.getAppFn.isConstOf `LeanSVM.Verify.DslEvent.verifiedBody && e.getAppNumArgs ≥ 4 then
     let a := e.getAppArgs
-    return .visit { expr := (mkAppN a[1]! (a.extract 4 a.size)).headBeta }
+    -- The handler language unfolds constants in conditions but not in their instances. Both are still close here,
+    -- before anything else rewrites the conditions, so the instances are exchanged now.
+    let body := (mkAppN a[1]! (a.extract 4 a.size)).headBeta
+    let r ← usualEverywhere body
+    let some h := r.proof? | return .visit { expr := body }
+    return .visit { expr := r.expr, proof? := some (← mkExpectedTypeHint h (← mkEq e r.expr)) }
   if let some e' ← field? defs e then return .visit { expr := e' }
   if ← isDescription e then return .done { expr := e }
   if let some e' ← otherMonad? e then return .visit { expr := e' }
@@ -1399,8 +1425,33 @@ def sides (g : MVarId) : MetaM (Expr × Expr) := do
   let some (_, l, r) := (← instantiateMVars (← g.getType)).consumeMData.eq? | throwTacticEx `svm_same g "no equation"
   return (l, r)
 
+/-- What `svm_same.checkSteps` asks for, about the step that the proof `h` makes to `e`. A check that takes too long is
+left to run: it cannot be stopped. -/
+def checkStep (h e : Expr) : MetaM Unit := do
+  let limit := svm_same.checkSteps.get (← getOptions)
+  if limit == 0 then return
+  let h ← instantiateMVars h
+  if h.hasExprMVar then return
+  let value ← mkLambdaFVars (← getLCtx).getFVars h
+  let decl := Declaration.thmDecl
+    { name := `_svm_same_step, levelParams := [], type := ← inferType value, value }
+  let env := (← getEnv).toKernelEnv
+  let depth := (maxRecDepth.get (← getOptions)).toUSize
+  let task := Task.spawn (prio := .dedicated) fun _ => env.addDeclCore 0 depth decl none
+  let started ← IO.monoMsNow
+  while !(← IO.hasFinished task) && (← IO.monoMsNow) - started ≤ limit do IO.sleep 5
+  let said ← if !(← IO.hasFinished task) then pure s!"takes more than {limit} ms" else
+    match task.get with
+    | .ok _ => return
+    | .error error => pure s!"is refused: {← (error.toMessageData {}).toString}"
+  let head := (e.getAppFn.constName?.map toString).getD "a term"
+  IO.eprintln s!"svm_same.checkSteps: the step to {head} {said}"
+  (← IO.getStderr).flush
+
 /-- Goes on with `l = r` where these are the results of rewriting the sides of `g`. -/
 def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
+  if let some h := l.proof? then checkStep h l.expr
+  if let some h := r.proof? then checkStep h r.expr
   let g' ← mkFreshExprSyntheticOpaqueMVar (← mkEq l.expr r.expr) (← g.getTag)
   let mut proof := g'
   if let some h := l.proof? then proof ← mkEqTrans h proof
