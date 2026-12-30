@@ -4131,25 +4131,16 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       let r ← rewrite j
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
-  -- The sources that `merge?` has refused for these jumps. One attempt often writes them as another one did, and
-  -- `merge?` says the same about the same jumps and sources. What a jump knows stands in its goal, so the goals in the
-  -- key stand for the facts.
-  let refused ← IO.mkRef (#[] : Array (Array MVarId × Array Expr))
-  let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
-    let asked ← IO.mkRef (none : Option (Array MVarId × Array Expr))
-    let gs ← attempt? do
-      let goals ← withSource js rewrite
-      let new := (js.map (·.goal), goals.map (·.2.expr))
-      if (← refused.get).contains new then return none
-      let sources ← js.mapM fun j => return (← sides j.goal).2
-      let some g ← merge? (← read) (goals.map (·.1)) sources | asked.set (some new); return none
-      for j in js, (m, r) in goals do j.goal.withContext do
-        j.goal.assign (← match r.proof? with
-          | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
-          | none => pure (.mvar m))
-      return some #[g]
-    if let some new ← asked.get then refused.modify (·.push new)
-    return gs
+  let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
+      attempt? do
+    let goals ← withSource js rewrite
+    let sources ← js.mapM fun j => return (← sides j.goal).2
+    let some g ← merge? (← read) (goals.map (·.1)) sources | return none
+    for j in js, (m, r) in goals do j.goal.withContext do
+      j.goal.assign (← match r.proof? with
+        | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
+        | none => pure (.mvar m))
+    return some #[g]
   -- Where all jumps decide a truth value of the source alike, the statement is tried with that constant first.
   -- The sources are rewritten once for both attempts.
   let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
@@ -4241,7 +4232,6 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     r.mkEqTrans (← normal r.expr) then return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
   -- What a jump knows can decide what its source asks in other words.
-  let asked := jumps
   let before := jumps.map (·.known.size)
   let jumps ← jumps.mapM withDecided
   if jumps.map (·.known.size) != before then
@@ -4254,14 +4244,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
     if (← read).allJoins then
       if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
-    -- Where each source as written was settled by shared facts alone, settling with the shared ones gives it again,
-    -- and `merge?` has refused these already. A fact that a jump got since then must not be among them.
-    let isShared (f : Fact) := shared.any (·.cond == f.cond)
-    let again := (asked.zip jumps).all fun (a, j) =>
-      (j.known.filter isShared).all (fun f => a.known.any (·.proof == f.proof)) &&
-      a.known.all fun f => isShared f || (a.source.proof?.bind fun p => p.find? (· == f.proof)).isNone
-    unless again do
-      if let some gs ← joined? jumps fun j => do settle (j.known.filter isShared) (← sides j.goal).2 then return gs
+    if let some gs ← joined? jumps fun j => do
+      settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
