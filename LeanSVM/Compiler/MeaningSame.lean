@@ -423,6 +423,8 @@ structure Env where
   /-- What `byCommon` has found, by the proofs of the equations that it had and the term: the attempts of a join ask
   the same again for every fact of every jump. -/
   stood : Option (IO.Ref Stood) := none
+  /-- What `valueEquations` has found, by the hypotheses that there were. -/
+  named : Option (IO.Ref (Std.HashMap (Array FVarId) (Array (Expr × Expr × Expr)))) := none
   /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
   allJoins : Bool
   /-- Whether a join has come out with as many statements as jumps, and tries them in groups. -/
@@ -1410,13 +1412,23 @@ def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
 
+/-- `valueEquations`, computed once under the same hypotheses: a join settles word after word under each of its jumps,
+and every attempt does it again. -/
+def Env.values (env : Env) : MetaM (Array (Expr × Expr × Expr)) := do
+  let some kept := env.named | valueEquations
+  let key := (← getLCtx).getFVarIds
+  if let some out := (← kept.get)[key]? then return out
+  let out ← valueEquations
+  unless out.any (fun (v, x, h) => v.hasMVar || x.hasMVar || h.hasMVar) do kept.modify (·.insert key out)
+  return out
+
 /-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known.
 
 `equations` are those of `valueEquations`, which only depend on the hypotheses. A caller that settles several things
 under the same hypotheses computes them once. -/
 def Env.settle (env : Env) (known : Array Fact) (r : Expr)
     (equations : Option (Array (Expr × Expr × Expr)) := none) : MetaM Simp.Result := do
-  let equations ← equations.getDM valueEquations
+  let equations ← equations.getDM env.values
   let mut out ← takeBranches known r
   repeat
     let e := out.expr
@@ -2874,10 +2886,12 @@ def byCommon (common : FVarId → Bool) (e : Expr) (kept : Option (IO.Ref Stood)
   let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
     unless d.userName.eraseMacroScopes == valueName do return out
     let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
-    if x.isFVar && !common x.fvarId! then return out.push (x, v, ← mkEqSymm d.toExpr) else return out
+    if x.isFVar && !common x.fvarId! then return out.push (x, v, d.toExpr) else return out
+  -- By the hypotheses themselves: turning each around costs more than all that is done where the term was seen.
   let key := (equations.map (·.2.2), e)
   if let some kept := kept then
     if let some out := (← kept.get)[key]? then return out
+  let equations ← equations.mapM fun (x, v, h) => return (x, v, ← mkEqSymm h)
   let mut out : Simp.Result := { expr := e }
   for _ in equations do
     -- The variables are collected once, not once for each equation: the terms are large.
@@ -2972,13 +2986,14 @@ def sameWord? (env : Env) (a b : Expr) : MetaM (Option Expr) := do
     let (_, x, y) ← f.cond.eq?
     guard (f.holds && x.isFVar && y.isFVar)
     return (x, y, mkApp2 (mkConst ``of_eq_true) f.cond f.proof)
-  let equations := tested ++ (← valueEquations)
+  let values ← env.values
+  let equations := tested ++ values
   let written? (write : Expr → MetaM Simp.Result) : MetaM (Option Expr) := do
     let (ra, rb) := (← write a, ← write b)
     unless ra.expr == rb.expr do return none
     return some (← mkExpectedTypeHint (← mkEqTrans (← ra.getProof) (← mkEqSymm (← rb.getProof))) (← mkEq a b))
   if let some h ← written? (replaceBy equations) then return some h
-  written? (env.settle known)
+  written? (env.settle known · values)
 
 /-- The words in `e` that are computed with an `if`, the long ones first. -/
 def openWords (e : Expr) : MetaM (Array Expr) := do
@@ -3058,7 +3073,10 @@ value that differs is only in the source, or the source has used what is known a
 they were written at the jumps. -/
 def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Option MVarId) := do
   let ctxs ← goals.mapM fun g => return (← g.getDecl).lctx
-  let common (x : FVarId) : Bool := ctxs.all (·.contains x)
+  -- Looked up once for each variable of the first jump: it is asked for every variable in every fact.
+  let shared : FVarIdHashSet := ((ctxs[0]?.map (·.getFVarIds)).getD #[]).foldl (init := {}) fun s x =>
+    if ctxs.all (·.contains x) then s.insert x else s
+  let common (x : FVarId) : Bool := shared.contains x
   let types ← goals.mapM fun g => do instantiateMVars (← g.getType)
   goals[0]!.withContext do
     -- Where they differ under a binder there is no such statement.
@@ -4617,11 +4635,13 @@ elab_rules : tactic
     replaceMainGoal []
     let tests ← IO.mkRef {}
     let stood ← IO.mkRef {}
+    let named ← IO.mkRef {}
     let known (allJoins : Bool) (deadline : Nat) : Same.Env := {
       allJoins
       deadline
       tests
       stood := some stood
+      named := some named
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
       rules := ctx
