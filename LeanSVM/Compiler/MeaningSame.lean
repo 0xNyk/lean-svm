@@ -4240,6 +4240,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     r.mkEqTrans (← normal r.expr) then return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
   -- What a jump knows can decide what its source asks in other words.
+  let asked := jumps
   let before := jumps.map (·.known.size)
   let jumps ← jumps.mapM withDecided
   if jumps.map (·.known.size) != before then
@@ -4252,8 +4253,14 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
     if (← read).allJoins then
       if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
-    if let some gs ← joined? jumps fun j => do
-      settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
+    -- Where each source as written was settled by shared facts alone, settling with the shared ones gives it again,
+    -- and `merge?` has refused these already. A fact that a jump got since then must not be among them.
+    let isShared (f : Fact) := shared.any (·.cond == f.cond)
+    let again := (asked.zip jumps).all fun (a, j) =>
+      (j.known.filter isShared).all (fun f => a.known.any (·.proof == f.proof)) &&
+      a.known.all fun f => isShared f || (a.source.proof?.bind fun p => p.find? (· == f.proof)).isNone
+    unless again do
+      if let some gs ← joined? jumps fun j => do settle (j.known.filter isShared) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
