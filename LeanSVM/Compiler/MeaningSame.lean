@@ -4132,7 +4132,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
   -- The sources that `merge?` has refused for these jumps. One attempt often writes them as another one did, and
-  -- `merge?` says the same about the same jumps and sources.
+  -- `merge?` says the same about the same jumps and sources. What a jump knows stands in its goal, so the goals in the
+  -- key stand for the facts.
   let refused ← IO.mkRef (#[] : Array (Array MVarId × Array Expr))
   let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
     let asked ← IO.mkRef (none : Option (Array MVarId × Array Expr))
