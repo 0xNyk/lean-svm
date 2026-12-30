@@ -384,6 +384,12 @@ theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @it
   cases Subsingleton.elim i j
   rfl
 
+theorem dite_instance {α : Type} (c : Prop) (i j : Decidable c) (x : c → α) (y : ¬c → α) :
+    @dite α c i x y = @dite α c j x y := by
+  have : i = j := Subsingleton.elim i j
+  subst this
+  rfl
+
 theorem decide_instance (p : Prop) (i j : Decidable p) : @decide p i = @decide p j := by
   rw [Subsingleton.elim i j]
 
@@ -908,12 +914,7 @@ def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
   let other := comparesWords a[2]! && !a[1]!.hasLooseBVars && comparedWords a[1]! != comparedWords a[2]!
   let kept := (collectFVars {} a[1]!).fvarSet
   let lost := !a[1]!.hasLooseBVars && (a[2]!.find? fun t => t.isFVar && !kept.contains t.fvarId!).isSome
-  -- The instance can also name a form that the condition no longer has: a constant where the condition has its value.
-  -- The kernel then compares the two forms by unfolding, which may not end.
-  let stale ← if a[1]!.hasLooseBVars || a[2]!.hasLooseBVars then pure false else do
-    let named := (← instantiateMVars (← inferType a[2]!)).appArg!
-    pure !(← withReducible (isDefEq named a[1]!))
-  if !stale && !other && !lost && (a[2]!.find? constant).isNone then return none
+  if !other && !lost && (a[2]!.find? constant).isNone then return none
   let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
   if inst == a[2]! then return none
   if !isIf then
@@ -1120,12 +1121,36 @@ def isDescription (e : Expr) : MetaM Bool := do
     | _, _ => false
   return anyFunction ctor.numParams ctor.type
 
-/-- `e` with the instance of every condition the usual one for that condition, in all parts of `e`. -/
+/-- The usual instance for the condition of `e`, an `ite`, `dite` or `decide`, where the type of its instance does
+not say the condition as it is written. -/
+def ownInstance? (e : Expr) : MetaM (Option Simp.Result) := do
+  let branching := e.isAppOfArity ``ite 5 || e.isAppOfArity ``dite 5
+  unless branching || e.isAppOfArity ``Decidable.decide 2 do return none
+  let first := if branching then 1 else 0
+  let condition := e.getArg! first
+  let instance' := e.getArg! (first + 1)
+  if (← instantiateMVars (← inferType instance')).appArg! == condition then return none
+  let some usual ← synthInstance? (mkApp (mkConst ``Decidable) condition) | return none
+  if usual == instance' then return none
+  let a := e.getAppArgs
+  if !branching then
+    return some
+      { expr := mkApp2 e.getAppFn condition usual
+        proof? := mkApp3 (mkConst ``decide_instance) condition instance' usual }
+  let exchange := if e.isAppOf ``ite then ``ite_instance else ``dite_instance
+  let proof ← app exchange #[a[0]!, condition, instance', usual, a[3]!, a[4]!]
+  return some { expr := mkAppN e.getAppFn (a.set! 2 usual), proof? := proof }
+
+/-- `e` with `ownInstance?` done in all of its parts.
+
+The handler language unfolds constants in conditions and not in their instances. This is done where a body comes in,
+before anything rewrites the conditions: the kernel still sees at once that both say the same, and from then on every
+rewrite changes a condition and its instance together. -/
 def usualEverywhere (e : Expr) : MetaM Simp.Result := do
   let ctx ← Simp.mkContext (config := { zeta := false, beta := false, eta := false, iota := false, proj := false })
     (simpTheorems := #[]) (congrTheorems := ← getSimpCongrTheorems)
   let post (t : Expr) : SimpM Simp.Step := do
-    if let some r ← withUsualInstance? t then return .done r
+    if let some r ← ownInstance? t then return .done r
     return .continue
   return (← Simp.main e ctx (methods := { post })).1
 
@@ -1160,8 +1185,6 @@ def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Ste
   -- By delta: its equation would have `simp` check the proof that it takes, which computes the source.
   if e.getAppFn.isConstOf `LeanSVM.Verify.DslEvent.verifiedBody && e.getAppNumArgs ≥ 4 then
     let a := e.getAppArgs
-    -- The handler language unfolds constants in conditions but not in their instances. Both are still close here,
-    -- before anything else rewrites the conditions, so the instances are exchanged now.
     let body := (mkAppN a[1]! (a.extract 4 a.size)).headBeta
     let r ← usualEverywhere body
     let some h := r.proof? | return .visit { expr := body }
@@ -1417,9 +1440,13 @@ def settleAll (known : Array Fact) (r : Expr) : SameM Simp.Result := do
 /-- `l` with the block `d` unfolded that it is, or that stands before its first bind. -/
 def unfoldCalled (d : ConstantInfo) (l : Expr) : SameM Simp.Result := do
   let code (e : Expr) : Expr := (d.instantiateValueLevelParams! e.getAppFn.constLevels!).beta e.getAppArgs
-  match bindParts? l with
-  | some (m, _) => normal (mkAppN l.getAppFn (l.getAppArgs.set! (l.getAppNumArgs - 2) (code m)))
-  | none => normal (code l)
+  let called := match bindParts? l with
+    | some (m, _) => mkAppN l.getAppFn (l.getAppArgs.set! (l.getAppNumArgs - 2) (code m))
+    | none => code l
+  let r ← usualEverywhere called
+  let some h := r.proof? | normal called
+  let start : Simp.Result := { expr := r.expr, proof? := some (← mkExpectedTypeHint h (← mkEq l r.expr)) }
+  start.mkEqTrans (← normal r.expr)
 
 def sides (g : MVarId) : MetaM (Expr × Expr) := do
   let some (_, l, r) := (← instantiateMVars (← g.getType)).consumeMData.eq? | throwTacticEx `svm_same g "no equation"
