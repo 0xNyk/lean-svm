@@ -1523,3 +1523,16 @@ run_elab joinsFamilies 8 id
 run_elab joinsFamilies 3 fun _ => 0
 
 end LeanSVM.Verify.MeaningJoinTest
+
+/-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
+other would make the term larger each time, without end. -/
+
+-- The name `value` is what says which word a name stands for.
+set_option linter.unusedVariables false in
+theorem shortened (a b p q : UInt64) (h : p ≤ q) (value : (if p ≤ q then a + b else 0) = a + b + 1) : True :=
+  trivial
+
+run_elab do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``shortened).type fun _ _ => do
+    for (v, x, _) in ← LeanSVM.Compiler.Meaning.Same.valueEquations do
+      if (x.find? (· == v)).isSome then throwError "{v} is a part of {x}"

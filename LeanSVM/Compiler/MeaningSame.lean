@@ -1299,10 +1299,11 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
           let h ← mkEqTrans (← mkEqSymm (← r.getProof)) d.toExpr
           -- A value that is a variable or a number itself stands for `x`, and not the other way round.
           if r.expr.isFVar || r.expr.isAppOf ``OfNat.ofNat then out := out.push (x, r.expr, ← mkEqSymm h)
-          else out := out.push (r.expr, x, h)
+          -- What is shorter under what is known can be a part of `x`, and replacing it would never end.
+          else if (x.find? (· == r.expr)).isNone then out := out.push (r.expr, x, h)
         -- A source that has computed a value again writes the number where the definition has the word.
         let (w, eq) ← writeNamed v (← mkEqRefl v)
-        if w != v && !w.isFVar && !w.isAppOf ``OfNat.ofNat then
+        if w != v && !w.isFVar && !w.isAppOf ``OfNat.ofNat && (x.find? (· == w)).isNone then
           out := out.push (w, x, ← mkEqTrans (← mkEqSymm eq) d.toExpr)
   return out ++ (← constantWords known?)
 
