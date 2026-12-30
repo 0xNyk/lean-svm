@@ -2136,6 +2136,23 @@ partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.w
   let (h, g') ← (← g.assert `h (← mkEq u (← mkNumeral (mkConst ``UInt64) 0)) h).intro1
   closeOrFail (← subst g' h) splits
 
+/-- Closes `g` by one split on the condition that chose a value, see `chosenValue?`. -/
+partial def closeByChosenValue (g : MVarId) : SameM Bool := g.withContext do
+  let some (c, inst) ← chosenValue? | return false
+  let s ← Tactic.saveState
+  try
+    let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
+      let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
+      closeOrFail m.mvarId! 0
+      mkLambdaFVars #[h] m
+    let yes ← branch c
+    let no ← branch (mkNot c)
+    g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
+    return true
+  catch _ =>
+    s.restore
+    return false
+
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
@@ -2149,6 +2166,10 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     let some wrong := wrong | return ← withZero g u h splits
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
+  -- A value that an `if` chose can be against a fact only with the condition put in everywhere. That is tried before
+  -- the splits, which are on the first conditions that they meet and fail slowly where it is the case.
+  if splits > 0 then
+    if ← closeByChosenValue g then return
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
   try closeOrFailAs false m splits
@@ -2165,21 +2186,7 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
       try
         let some (u, h, wrong) ← zeroWord? | throwError "svm_same: no word is 0"
         if let some wrong := wrong then m.assign wrong else withZero m u h splits
-      catch _ =>
-        s.restore
-        -- Last, a split on how a value was chosen. The splits above are on the first conditions that they meet, which
-        -- can be many others. With no splits left in the branches, this is done once.
-        let some (c, inst) ← if splits > 0 then chosenValue? else pure none
-          | throwTacticEx `svm_same g "values differ"
-        try
-          let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
-            let n ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
-            closeOrFail n.mvarId! 0
-            mkLambdaFVars #[h] n
-          let yes ← branch c
-          let no ← branch (mkNot c)
-          m.assign (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
-        catch _ => throwTacticEx `svm_same g "values differ"
+      catch _ => throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)
