@@ -286,6 +286,14 @@ theorem decide_known_false (p : Prop) [Decidable p] (h : p = False) : decide p =
 theorem zeroSubEqZero64 (x : UInt64) : (0 - x = 0) = (x = 0) :=
   propext ⟨fun h => ((UInt64.sub_eq_iff_eq_add.mp h).trans (UInt64.zero_add x)).symm, fun h => by simp [h]⟩
 
+/-- A word that is taken off and added again, with another one still off. Code and source can differ in this alone. -/
+theorem subAddAddCancel64 (x a b : UInt64) : x - (a + b) + b = x - a := by
+  have h : x - (a + b) + b + a = x := by rw [UInt64.add_assoc, UInt64.add_comm b a, UInt64.sub_add_cancel]
+  exact (UInt64.sub_eq_iff_eq_add.mpr h.symm).symm
+
+theorem subAddAddCancelLeft64 (x a b : UInt64) : x - (b + a) + b = x - a := by
+  rw [UInt64.add_comm b a]; exact subAddAddCancel64 x a b
+
 /-- A word that is kept only where it is 0 is 0: what `x ≤ 0` leaves once it is read as `x = 0`. -/
 theorem atMostZeroOrNone64 (a : UInt64) : (if a = 0 then a else 0) = 0 := by
   split
@@ -4560,7 +4568,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.sub_self, zeroSubEqZero64,
+      UInt64.sub_self, zeroSubEqZero64, subAddAddCancel64, subAddAddCancelLeft64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,

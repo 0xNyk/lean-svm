@@ -195,6 +195,21 @@ def codeJoinEntry (input : Ptr) : SolanaM Unit := do
   let s ← limitFor y r code
   log64 r s 0 0 0
 
+/-! A word that is taken off and added again, with another one still off: code and source can differ in this alone,
+in what they compute and in what two facts on a path that no input takes say. -/
+
+example (x a b c : UInt64) :
+    (pure (x - (a + b) + b + c) : SolanaM UInt64) = pure (x - a + c) := by
+  svm_same [] [] []
+
+example (x a b n : UInt64) (h1 : x - (a + b) + b ≤ n) (h2 : ¬x - a ≤ n) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+example (x a b n : UInt64) (h1 : x - (b + a) + b ≤ n) (h2 : ¬x - a ≤ n) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 /-! Two paths that no input takes, each because of two facts that `svm_same` has to read in full. -/
 
 /-- A choice that stays a call. -/
