@@ -285,7 +285,11 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
       | _ => false) then
     unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
         Sha256Witness.checkSha256Args res.optProg do
-      throw "syscall pointer arguments are not ones the witness scans can prove"
+      throw <| "syscall pointer arguments are not ones the witness scans can prove" ++
+        if HostSafeCert.programUsesSyscall res.optProg "sol_sha256" then
+          s!"; a `sol_sha256` call needs a constant count of at most {Sha256Witness.maxSlices} slices, each with " ++
+            "a pointer into the input and a constant length, written earlier in the same block"
+        else ""
   let some d := ev.monoProg.decls.head? | .error "lowered program has no declarations"
   unless d.name == ev.monoProg.entry do
     throw "lowered entry declaration is not first"
