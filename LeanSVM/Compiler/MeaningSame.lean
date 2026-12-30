@@ -2290,10 +2290,12 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
         let other ← mkEqSymm h
         equations := equations.push (if a.isAppOfArity ``ite 5 then (a, b, h) else (b, a, other))
       return ← same (← change g (← replaceBy equations l) (← replaceBy equations r))
-    -- In a large context this can take all there is, while the split below is quick: it gets a small part.
+    -- In a large context this can take all there is, while the split below is quick: it gets a small part, and in a
+    -- very large one, where it fails slowly at each leaf, a smaller one.
     let saved ← show TacticM _ from saveState
     let messages := (← getThe Core.State).messages
-    let todo ← tryCatchRuntimeEx (withLimit 10 (Tactic.run g do evalTactic (← `(tactic| first
+    let part := if (← getLCtx).decls.size > 200 then 2 else 10
+    let todo ← tryCatchRuntimeEx (withLimit part (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))))
