@@ -3669,8 +3669,9 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
   unless n ≥ 2 && (c.isAppOf ``LE.le || c.isAppOf ``LT.lt || c.isAppOf ``Eq) do return none
   let (f, x, y) := (c.appFn!.appFn!, c.appFn!.appArg!, c.appArg!)
   unless ← isWord x do return none
+  let stood := (← read).stood
   let plain (e : Expr) : MetaM Simp.Result := do
-    let r ← byCommon (fun _ => false) e
+    let r ← byCommon (fun _ => false) e stood
     r.mkEqTrans (← takeBranches known r.expr)
   let same? (a b : Expr) : SameM (Option Expr) := attempt? do
     -- A "no" under less than the whole limit can come from what was done before, and is not kept.
@@ -3737,7 +3738,7 @@ def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     return if asks v || mentions out.contains v then out.insert x else out
   let about ← known.filterMapM fun f => do
     unless asks f.cond || mentions named.contains f.cond do return none
-    let r ← byCommon (fun x => mentions (· == x) c) f.cond
+    let r ← byCommon (fun x => mentions (· == x) c) f.cond (← read).stood
     unless asks r.expr do return none
     return some { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
   for f in about do
@@ -3839,7 +3840,7 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
         | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
-  out ← out.mkEqTrans (← byCommon kept out.expr)
+  out ← out.mkEqTrans (← byCommon kept out.expr (← read).stood)
   out.mkEqTrans (← computedTests out.expr)
 
 /-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
