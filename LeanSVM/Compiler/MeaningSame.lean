@@ -1369,10 +1369,28 @@ partial def plainFields (env : Environment) (e : Expr) : Expr :=
     s.getAppArgs[c.numParams + i]?
   e.replace fun t => (field? t).map (plainFields env)
 
+/-- `mkCongrArg f h` for `f` from `α` to `β`, without inferring the type of `f h`: for that Lean writes `f` out twice
+more, and the terms are large. Where `mkCongrArg` does more than to apply `congrArg`, it is left to it. -/
+def congrKnown (α β f h : Expr) : MetaM Expr := do
+  if h.isAppOfArity ``Eq.refl 2 || h.isAppOfArity ``congrArg 6 || h.isAppOfArity ``congrFun 6 then
+    return ← mkCongrArg f h
+  let some (_, a, b) := (← whnfD (← inferType h)).eq? | mkCongrArg f h
+  return mkApp6 (mkConst ``congrArg [← getLevel α, ← getLevel β]) α β a b f h
+
+/-- `first.mkEqTrans next`, where the proof of `first` is one of `start = first.expr` in `β`: the same proof, without
+inferring the two types. -/
+def transKnown (β start : Expr) (first next : Simp.Result) : MetaM Simp.Result := do
+  let some p := first.proof? | return next
+  let some q := next.proof? | return { next with proof? := p }
+  if p.isAppOf ``Eq.refl then return next
+  if q.isAppOf ``Eq.refl then return { next with proof? := p }
+  return { next with proof? := mkApp6 (mkConst ``Eq.trans [← getLevel β]) β start first.expr next.expr p q }
+
 /-- Replaces in `e` by these equations, one after the other. -/
 def replaceBy (equations : Array (Expr × Expr × Expr)) (e : Expr) : MetaM Simp.Result := do
   let mut out : Simp.Result := { expr := e }
   let mut first := true
+  let β ← inferType e
   for (v, x, h) in equations do
     if (out.expr.find? (· == v)).isNone then continue
     if first then
@@ -1381,9 +1399,10 @@ def replaceBy (equations : Array (Expr × Expr × Expr)) (e : Expr) : MetaM Simp
       -- only one of them it would be about another condition.
       let plain := plainFields (← getEnv) e
       if plain != e then out := { expr := plain, proof? := ← mkExpectedTypeHint (← mkEqRefl plain) (← mkEq e plain) }
-    let f ← withLocalDeclD `x (← inferType x) fun y => do
+    let α ← inferType x
+    let f ← withLocalDeclD `x α fun y => do
       mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
-    out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f h }
+    out ← transKnown β e out { expr := f.beta #[x], proof? := ← congrKnown α β f h }
   return out
 
 /-- For each named value that is defined as another one is, that one, and the proof that both are the same. The names in
@@ -2893,11 +2912,12 @@ def byCommon (common : FVarId → Bool) (e : Expr) (kept : Option (IO.Ref Stood)
     if let some out := (← kept.get)[key]? then return out
   let equations ← equations.mapM fun (x, v, h) => return (x, v, ← mkEqSymm h)
   let mut out : Simp.Result := { expr := e }
+  let β ← inferType e
   for _ in equations do
     -- The variables are collected once, not once for each equation: the terms are large.
     let here := (collectFVars {} out.expr).fvarSet
     let some equation := equations.find? fun (x, _, _) => here.contains x.fvarId! | break
-    out ← out.mkEqTrans (← replaceBy #[equation] out.expr)
+    out ← transKnown β e out (← replaceBy #[equation] out.expr)
   if let some kept := kept then
     unless e.hasMVar || out.expr.hasMVar || out.proof?.any (·.hasMVar) do kept.modify (·.insert key out)
   return out
