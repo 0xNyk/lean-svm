@@ -285,7 +285,6 @@ def zeroKnownSource (s y : UInt64) (p : Ptr) : SolanaM Unit := do
   if s = 0 then (if v = 0 then pure () else SolanaM.fail 130) else pure ()
   if y = (if s = 0 then 0 else v) then pure () else SolanaM.fail 130
 
-set_option svm_same.checkSteps 5000 in
 example : zeroKnown = zeroKnownSource := by
   funext s y p
   svm_same [zeroKnown, both] [] []
