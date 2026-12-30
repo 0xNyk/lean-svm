@@ -1536,3 +1536,22 @@ run_elab do
   Lean.Meta.forallTelescope (← Lean.getConstInfo ``shortened).type fun _ _ => do
     for (v, x, _) in ← LeanSVM.Compiler.Meaning.Same.valueEquations do
       if (x.find? (· == v)).isSome then throwError "{v} is a part of {x}"
+
+/-! `omega` walks a word as a tree, each time that it meets it, so the number search gives it a variable for the
+number of the word. The word here has 24 nodes and, as a tree, some 16 million. -/
+
+-- The two words are what the run below is about.
+set_option linter.unusedVariables false in
+theorem doubling (a b : UInt64) : True := trivial
+
+run_elab do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``doubling).type fun xs _ => do
+    let mut word := xs[0]!
+    for _ in [:24] do word ← Lean.Meta.mkAdd word word
+    let cond ← Lean.Meta.mkLE word xs[1]!
+    Lean.Meta.withLocalDeclD `h cond fun h => do
+      let fact ← LeanSVM.Compiler.Meaning.Same.factOf cond h true
+      let start ← IO.getNumHeartbeats
+      discard <| LeanSVM.Compiler.Meaning.Same.wrongNumbers? #[fact]
+      let used := (← IO.getNumHeartbeats) - start
+      if used > 10000000 then throwError "the number search walked the word: {used} heartbeats"

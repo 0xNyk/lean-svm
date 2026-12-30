@@ -1581,12 +1581,35 @@ partial def contradictionInCases (m : Omega.MetaProblem) : Omega.OmegaM Expr := 
 
 end
 
+/-- `k` on facts that have a variable for the number of every word that is not a variable. The arithmetic cannot look
+into such a word, but `omega` walks all of it, as a tree, each time that it meets it: the canonicalizer of Lean keeps
+nothing of what it computes for an application. -/
+def overNumbers (facts : Array Expr) (k : Array Expr → MetaM (Option Expr)) : MetaM (Option Expr) := do
+  let types ← facts.mapM fun h => do instantiateMVars (← inferType h)
+  let hidden (e : Expr) : Bool :=
+    (e.isAppOfArity ``UInt64.toNat 1 || e.isAppOfArity ``UInt8.toNat 1) && !e.appArg!.isFVar && !e.hasLooseBVars
+  let found : IO.Ref (Array Expr) ← IO.mkRef #[]
+  for t in types do
+    discard <| Meta.transform t (pre := fun e => do
+      unless hidden e do return .continue
+      found.modify fun words => if words.contains e then words else words.push e
+      return .done e)
+  let words ← found.get
+  withLocalDeclsD (words.map fun _ => (`n, fun _ => pure (mkConst ``Nat))) fun xs => do
+    let names : Std.HashMap Expr Expr := (words.zip xs).foldl (init := ∅) fun m (w, x) => m.insert w x
+    let types := types.map (·.replace (names[·]?))
+    withLocalDeclsD (types.map fun t => (`h, fun _ => pure t)) fun hs => do
+      let some no ← k hs | return none
+      -- Applied, not substituted: the kernel then checks the arithmetic on the variables.
+      return some (mkAppN (← mkLambdaFVars (xs ++ hs) no) (words ++ facts))
+
 /-- The proof that the facts contradict each other as numbers. With `wraps`, a sum or a difference that wraps is not
 left as a number that says nothing; that makes the arithmetic dear. -/
 def wrongNumbers? (facts : Array Fact) (wraps := false) : MetaM (Option Expr) := do
   let numbers ← facts.filterMapM orderFact?
   let closed? (numbers : Array Expr) : MetaM (Option Expr) := do
-    tryCatchRuntimeEx (some <$> Omega.OmegaM.run (contradiction { facts := numbers.toList }) {}) fun _ => return none
+    overNumbers numbers fun numbers =>
+      tryCatchRuntimeEx (some <$> Omega.OmegaM.run (contradiction { facts := numbers.toList }) {}) fun _ => return none
   if let some h ← closed? numbers then return some h
   unless wraps do return none
   let some numbers ← wrapped? numbers | return none
