@@ -4096,6 +4096,179 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
 
 end
 
+/-- Whether the block `n` itself looks at its parameter `k`: it does anything with it but pass it on to a block. -/
+def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Bool := Id.run do
+  let some value := (env.find? n).bind (·.value?) | return true
+  let arity := value.getNumHeadLambdas
+  if arity ≤ k then return true
+  let rec go (e : Expr) (d : Nat) : Bool :=
+    let i := d + arity - 1 - k
+    e.hasLooseBVar i && match e with
+    | .lam _ t b _ => go t d || go b (d + 1)
+    | .letE _ _ v b _ => go v d || go b (d + 1)
+    | .mdata _ b => go b d
+    | .app f a => (!(e.getAppFn.constName?.any blocks.contains && a == .bvar i) && go a d) || go f d
+    | _ => true
+  let rec body (v : Expr) : Nat → Expr
+    | 0 => v
+    | j + 1 => body v.bindingBody! j
+  return go (body value arity) 0
+
+/-- A statement with all that it assumes in front: what stands for that, and the statement. -/
+structure Closed where
+  goal : MVarId
+  binders : Array Expr
+  type : Expr
+
+/-- `none` where the statement has a local definition. -/
+def closed? (goal : MVarId) : MetaM (Option Closed) := goal.withContext do
+  let decls := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
+  if decls.any (·.hasValue) then return none
+  let binders := (decls.map (·.toExpr)).toArray
+  return some ⟨goal, binders, ← mkForallFVars binders (← instantiateMVars (← goal.getType))⟩
+
+/-- One statement for the statements `g1` and `g2` about a block, where they differ in nothing but a truth value that
+the block passes on and what repeats it: `g1` knows `c` and passes `True`, `g2` knows `¬c` and passes `False`, and
+where `g1` has another word `a` among the arguments, `g2` has `b`. The one statement passes `c` and
+`if c then a else b`, so it says what both say, and both are proved by it. The jump can stand inside the left side,
+with the same around it in both. The block may compute with `a` and `b` only where both are numbers: with other words
+the walk of the one statement has been seen to fail. -/
+def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
+  let ⟨goal1, ys1, t1⟩ := g1
+  let ⟨goal2, ys2, t2⟩ := g2
+  unless ys1.size == ys2.size do return none
+  -- The binders are the same but for one hypothesis, which says `c` in one and `¬c` in the other.
+  let mut a := t1
+  let mut b := t2
+  let mut at? : Option Nat := none
+  for d in [0:ys1.size] do
+    let (.forallE _ x a' _, .forallE _ y b' _) := (a, b) | return none
+    unless x == y do
+      unless at?.isNone && y == mkNot x do return none
+      at? := some d
+    a := a'
+    b := b'
+  let some d := at? | return none
+  forallBoundedTelescope t1 ys1.size fun xs body1 => do
+    let body2 ← instantiateForall t2 xs
+    let hyp := xs[d]!
+    let c ← inferType hyp
+    let some (_, l1, r1) := body1.eq? | return none
+    let some (_, l2, r2) := body2.eq? | return none
+    let env ← read
+    -- The two jumps. Around them the sides are the same.
+    let isCall (e : Expr) := e.isApp && e.getAppFn.isConst && env.blocks.contains e.getAppFn.constName!
+    let some call1 := l1.find? isCall | return none
+    let some call2 := l2.find? isCall | return none
+    let around (side call hole : Expr) := side.replace fun e => if e == call then some hole else none
+    let .const n _ := call1.getAppFn | return none
+    unless call2.getAppFn == call1.getAppFn && call1.getAppNumArgs == call2.getAppNumArgs do return none
+    let mark := mkConst `LeanSVM.Same.theJump
+    unless around l1 call1 mark == around l2 call2 mark do return none
+    withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p) fun i => do
+      let mut args := call1.getAppArgs
+      let mut words : Array (Expr × Expr × Expr) := #[]
+      let mut truths := 0
+      for x in call1.getAppArgs, y in call2.getAppArgs, k in [0:args.size] do
+        if x == y then continue
+        if x.isConstOf ``True && y.isConstOf ``False then
+          if usesItself (← getEnv) env.blocks n k then return none
+          args := args.set! k p
+          truths := truths + 1
+        else if x.isConstOf ``instDecidableTrue && y.isConstOf ``instDecidableFalse then
+          args := args.set! k i
+        else
+          let type ← inferType x
+          unless type.isConstOf ``UInt64 && (← isDefEq type (← inferType y)) do return none
+          -- A block that computes with the word goes on differently: only for two numbers is that known to work.
+          unless x.nat?.isSome && y.nat?.isSome do
+            if usesItself (← getEnv) env.blocks n k then return none
+          let w ← mkAppOptM ``ite #[type, p, i, x, y]
+          words := words.push (x, y, w)
+          args := args.set! k w
+      if truths == 0 then return none
+      -- In the source only what the arguments already differ in.
+      let rec same (e f : Expr) : Option Expr :=
+        if e == f then some e
+        else if let some (_, _, w) := words.find? fun (x, y, _) => x == e && y == f then some w
+        else match e, f with
+          | .app g x, .app h y => return .app (← same g h) (← same x y)
+          | .lam m t u bi, .lam _ t' u' _ => return .lam m (← same t t') (← same u u') bi
+          | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← same t t') (← same v v') (← same u u') nd
+          | _, _ => none
+      let some r := same r1 r2 | return none
+      let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
+      let rest := xs.eraseIdx! d
+      let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
+      let stated := (template.replaceFVars #[p, i] #[c, inst])
+      let type ← mkForallFVars rest stated
+      -- Nothing may hang on the hypothesis that goes.
+      if type.hasFVar && type.hasAnyFVar (· == hyp.fvarId!) then return none
+      let F ← mkLambdaFVars xs (← mkLambdaFVars #[p, i] template)
+      let cond ← mkLambdaFVars xs c
+      let both ← mkFreshExprMVarAt {} {} type .syntheticOpaque
+      for g in [goal1, goal2], ys in [ys1, ys2], holds in [true, false] do
+        g.withContext do
+          let c := cond.beta ys
+          let h ← if holds then mkAppM ``eq_true #[ys[d]!] else mkAppM ``eq_false #[ys[d]!]
+          let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
+          let rule ← mkAppOptM (if holds then ``flag_known_true else ``flag_known_false)
+            #[none, F.beta ys, c, inst, h]
+          let proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
+          g.assign (← mkExpectedTypeHint proof (← g.getType))
+      return some both.mvarId!
+
+/-- For each hypothesis of `g` what another statement must agree on to be one with it: the condition without its
+`¬`, the place, and all that is assumed elsewhere. With whether the condition holds. -/
+def Closed.keys (g : Closed) : Array ((Expr × Nat × UInt64) × Bool) := Id.run do
+  let mut domains := #[]
+  let mut e := g.type
+  for _ in [0:g.binders.size] do
+    let .forallE _ d b _ := e | break
+    domains := domains.push d
+    e := b
+  let at' (k : Nat) := mixHash (hash k) (hash domains[k]!)
+  let all := (List.range domains.size).foldl (init := (0 : UInt64)) fun s k => s + at' k
+  let mut out := #[]
+  for d in domains, k in [0:domains.size] do
+    let (c, holds) := match d.not? with
+      | some c => (c, false)
+      | none => (d, true)
+    if c.isAppOf ``Eq || c.isAppOf ``LE.le || c.isAppOf ``LT.lt then out := out.push ((c, k, all - at' k), holds)
+  return out
+
+/-- The statements about one block, where two that differ only in a truth value are made one. -/
+def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
+  -- What a statement assumes is then among its hypotheses.
+  let mut todo := (← goals.mapM fun g => return (← g.intros).2).reverse
+  let mut table : Std.HashMap ((Expr × Nat × UInt64) × Bool) (Array Nat) := {}
+  -- A statement that has found no other yet, at its place among them.
+  let mut waiting : Array (Option Closed) := #[]
+  let mut out := #[]
+  while let some g := todo.back? do
+    todo := todo.pop
+    checkBudget
+    let some this ← closed? g | do out := out.push g
+    let keys := this.keys
+    let mut found := none
+    for (key, holds) in keys do
+      for i in table.getD (key, !holds) #[] do
+        let some other := waiting[i]! | continue
+        let pair := if holds then (this, other) else (other, this)
+        if let some one ← oneForBoth? pair.1 pair.2 then
+          found := some (i, one)
+          break
+      if found.isSome then break
+    match found with
+    -- Another truth value can differ between the one and a third.
+    | some (i, one) =>
+      waiting := waiting.set! i none
+      todo := todo.push (← one.intros).2
+    | none =>
+      for key in keys do table := table.insert key ((table.getD key #[]).push waiting.size)
+      waiting := waiting.push this
+  return out ++ waiting.filterMap (·.map (·.goal))
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -4255,17 +4428,27 @@ elab_rules : tactic
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
-        let goals ← Same.withRoom (Same.join jumps)
+        let mut goals ← Same.withRoom (Same.join jumps)
+        let mut all := jumps
+        -- The block's jumps with other constants among their arguments are joined now, too: their statements can
+        -- differ in such a constant only.
+        let others := (← get).jumps.filter (·.1 == n)
+        unless others.isEmpty do
+          modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
+          for (_, _, more) in others do
+            goals := goals ++ (← Same.withRoom (Same.join more))
+            all := all ++ more
+          goals ← Same.withRoom (Same.pairTruths goals)
         -- A goal that is left of one jump stays in that jump's family, unless others of it are left too: from here on
         -- each of them is a statement of its own.
         -- The goals of a jump are what its proof still leaves open: a join can have written the jump another way.
-        let reached ← jumps.mapM fun j => return (j.family, ← Meta.getMVars (.mvar j.goal))
+        let reached ← all.mapM fun j => return (j.family, ← Meta.getMVars (.mvar j.goal))
         let owners := goals.map fun g =>
           let from' := reached.filter (·.2.contains g)
           from'[0]?.bind fun (f, _) => if from'.all (·.1 == f) then some f else none
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
-        let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
+        goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals, owner in owners do
           let kept := owner.filter fun f => (owners.filter (· == some f)).size == 1
           let family := kept.getD ((← get).families + 1)
