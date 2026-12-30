@@ -2124,14 +2124,15 @@ def opposite? : SameM (Option Expr) := do
       return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
-/-- A fact gives a word `v` as an `if` on a condition that is not known to hold or not, and another says that some word
-is not `v`: that condition, with what decides it. By one of the two branches the facts can then be opposite. -/
+/-- A fact says that an `if` is a word `v`, or is not, on a condition that is not known to hold or not, and another says
+the opposite of some word and `v`: that condition, with what decides it. By one of the two branches the facts can then
+be opposite. -/
 def chosenValue? : MetaM (Option (Expr × Expr)) := do
   let facts ← conditions
   for f in facts do
     let some (_, a, v) := f.cond.eq? | continue
-    unless f.holds && a.isAppOfArity ``ite 5 do continue
-    unless facts.any fun no => !no.holds && no.cond.eq?.any (·.2.2 == v) do continue
+    unless a.isAppOfArity ``ite 5 do continue
+    unless facts.any fun other => other.holds != f.holds && other.cond.eq?.any (·.2.2 == v) do continue
     let c := a.getArg! 1
     if facts.any fun f => f.cond == c || f.cond.not? == some c || c.not? == some f.cond then continue
     return some (c, a.getArg! 2)

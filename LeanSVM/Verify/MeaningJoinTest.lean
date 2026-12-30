@@ -1418,6 +1418,18 @@ theorem valueSplit (m x v _w : UInt64) (_chosen : (if x = 0 then m else m + x) =
 
 run_elab amongOthers ``valueSplit fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! The same where the fact with the `if` is the one that does not hold. -/
+
+set_option linter.unusedVariables false in
+theorem valueSplitDenied (m x v _w : UInt64) (_is : m + x = v) (_not : ¬(if x = 0 then m else m + x) = v) : False := by
+  by_cases h : x = 0
+  · simp only [h, ite_true, UInt64.add_zero] at _is _not
+    exact _not _is
+  · simp only [h, ite_false] at _not
+    exact _not _is
+
+run_elab amongOthers ``valueSplitDenied fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
+
 /-! A choice by a number is the side that the number picks: the other side can be anything. -/
 
 @[noinline] def choose (b x y : UInt64) : UInt64 := if b != 0 then x else y
