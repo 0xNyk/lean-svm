@@ -2079,6 +2079,19 @@ def opposite? : SameM (Option Expr) := do
       return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
+/-- A fact gives a word `v` as an `if` on a condition that is not known to hold or not, and another says that some word
+is not `v`: that condition, with what decides it. By one of the two branches the facts can then be opposite. -/
+def chosenValue? : MetaM (Option (Expr × Expr)) := do
+  let facts ← conditions
+  for f in facts do
+    let some (_, a, v) := f.cond.eq? | continue
+    unless f.holds && a.isAppOfArity ``ite 5 do continue
+    unless facts.any fun no => !no.holds && no.cond.eq?.any (·.2.2 == v) do continue
+    let c := a.getArg! 1
+    if facts.any fun f => f.cond == c || f.cond.not? == some c || c.not? == some f.cond then continue
+    return some (c, a.getArg! 2)
+  return none
+
 mutual
 
 /-- `closeOrFail` with 0 put in for the word `u`, which `h` shows to be 0. -/
@@ -2115,7 +2128,21 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
       try
         let some (u, h, wrong) ← zeroWord? | throwError "svm_same: no word is 0"
         if let some wrong := wrong then m.assign wrong else withZero m u h splits
-      catch _ => throwTacticEx `svm_same g "values differ"
+      catch _ =>
+        s.restore
+        -- Last, a split on how a value was chosen. The splits above are on the first conditions that they meet, which
+        -- can be many others. With no splits left in the branches, this is done once.
+        let some (c, inst) ← if splits > 0 then chosenValue? else pure none
+          | throwTacticEx `svm_same g "values differ"
+        try
+          let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
+            let n ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
+            closeOrFail n.mvarId! 0
+            mkLambdaFVars #[h] n
+          let yes ← branch c
+          let no ← branch (mkNot c)
+          m.assign (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
+        catch _ => throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)

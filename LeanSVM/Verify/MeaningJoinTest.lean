@@ -1390,6 +1390,19 @@ theorem twoMinimums (a m x y b c p q : UInt64)
 
 run_elab amongOthers ``twoMinimums fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g 0)
 
+/-! A value that an `if` chose, and a fact that the word is not what one of its sides is with the other added: the
+two are opposite only once the condition is split on and put in everywhere. -/
+
+set_option linter.unusedVariables false in
+theorem valueSplit (m x v _w : UInt64) (_chosen : (if x = 0 then m else m + x) = v) (_not : ¬m + x = v) : False := by
+  by_cases h : x = 0
+  · simp only [h, ite_true, UInt64.add_zero] at _chosen _not
+    exact _not _chosen
+  · simp only [h, ite_false] at _chosen
+    exact _not _chosen
+
+run_elab amongOthers ``valueSplit fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
+
 /-! A choice by a number is the side that the number picks: the other side can be anything. -/
 
 @[noinline] def choose (b x y : UInt64) : UInt64 := if b != 0 then x else y
