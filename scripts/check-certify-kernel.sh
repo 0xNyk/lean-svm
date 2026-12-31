@@ -29,7 +29,10 @@ lake build lean-svm \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
   LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.DslPassedTest \
-  LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade Examples.ClockReplay
+  LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade LeanSVM.Svm.CheckerPromiseFixtures.Program \
+  LeanSVM.Svm.CheckerCreateFixtures.Program LeanSVM.Svm.CheckerPdaFixtures.Program LeanSVM.Verify.SignedEntryWithTest \
+  LeanSVM.Verify.CreateTokenHandlerTest LeanSVM.Verify.OfferCallTest LeanSVM.Verify.OfferCallDirectTest \
+  Examples.ClockReplay
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -156,6 +159,24 @@ walk=LeanSVM.Svm.CheckerWalkFixtures.Program
 passes "$walk" "$walk.entry" certifiedElf_so
 # `AskHandler.entry`: a program that asks another one and reads its answer, behind `CheckedDispatch.upTo`.
 passes Examples.MatcherTrade Examples.MatcherTrade.entry certifiedElf_so
+# Two instructions chosen by the first data byte; one transfers tokens that the program signs for.
+promise=LeanSVM.Svm.CheckerPromiseFixtures.Program
+passes "$promise" "$promise.entry" certifiedElf_so
+# `Handler.createEntry`: a new record at an address derived from seeds.
+create=LeanSVM.Svm.CheckerCreateFixtures.Program
+passes "$create" "$create.entry" certifiedElf_so
+# `Handler.entryPda`: the address is checked in front of the handler.
+pda=LeanSVM.Svm.CheckerPdaFixtures.Program
+passes "$pda" "$pda.giveEntry" certifiedElf_so
+# `Handler.signedEntryWith`: a signed call that is only made under a condition.
+with=LeanSVM.Verify.SignedEntryWithTest
+passes "$with" "$with.storeBumpEntry" certifiedElf_so
+# `Handler.createAccountEntry`: a new token account at an address derived from seeds.
+token=LeanSVM.Verify.CreateTokenHandlerTest
+passes "$token" "$token.initPoolEntry" certifiedElf_so
+# `OfferCall`: an order that asks a program for each price, and one that reads the prices itself.
+passes LeanSVM.Verify.OfferCallTest LeanSVM.Verify.OfferCall.Test.entry certifiedElf_so
+passes LeanSVM.Verify.OfferCallDirectTest LeanSVM.Verify.OfferCall.DirectTest.entry certifiedElf_so
 # `callEntry` passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
