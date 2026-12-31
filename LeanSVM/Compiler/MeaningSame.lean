@@ -2170,6 +2170,11 @@ def opposite? : SameM (Option Expr) := do
       return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
+/-- That `x ≤ 0` says `x = 0`, as rules. `addConst` adds a lemma to the environment for such a rule the first time.
+The main tactic asks for them before anything else: a thread that adds it proves its statement a second time. -/
+def zeroRules : MetaM SimpTheorems :=
+  [``UInt64.le_zero_iff, ``atMostZeroOrNone64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
+
 /-- A fact says that an `if` is a word `v`, or is not, on a condition that is not known to hold or not, and another says
 the opposite of some word and `v`: that condition, with what decides it. By one of the two branches the facts can then
 be opposite. -/
@@ -2231,7 +2236,7 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   catch _ =>
     s.restore
     -- That `x ≤ 0` says `x = 0` is used only here: among the rules of both sides it changes what a join compares.
-    let zero ← [``UInt64.le_zero_iff, ``atMostZeroOrNone64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
+    let zero ← zeroRules
     let rules (env : Env) := env.rules.setSimpTheorems (env.rules.simpTheorems.push zero)
     -- What is printed is what was to be proved, not `False`.
     try withTheReader Env (fun env => { env with rules := rules env }) (closeOrFailAs true m splits)
@@ -4887,6 +4892,7 @@ elab_rules : tactic
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
       let threads := svm_same.threads.get (← getOptions)
+      discard <| Same.zeroRules
       -- A statement about a block unfolds it, and `simp` then adds to the environment the congruence theorems of the
       -- blocks that it calls. One that a thread adds is not there for the others, and the statement is proved a second
       -- time, so these are asked for first. The count of heartbeats is set back: for a long function they cost more
