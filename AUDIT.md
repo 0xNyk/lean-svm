@@ -40,15 +40,24 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
 | SPL Token and the System program call no further program that writes accounts of others | `SolanaFacts` in `ElfStep.lean`, `PinnedUnlinked` |
 | A call to SPL Token passes as writable every account the instruction can change, also for amount 0 or a transfer to the same account | The model refuses the call otherwise; Solana runs some of these. "Accepted only if" sentences are about calls that pass them as writable |
+| The program never stores into the data of an account that it may not change, not even the bytes that are already there | Not checked: the model runs such a store and compares at the end; Solana stops there. A theorem that an instruction succeeds, or fails with a given code, holds only for programs that do not; "if it succeeds, then" is unaffected |
 | The runtime's checks at the end of an instruction (lengths, owners) pass | `accepted` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
 | A transaction has at most 255 accounts and fits the input | `AgaveTxBounds` in [`Verify/CommitLift.lean`](LeanSVM/Verify/CommitLift.lean) |
 | Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
 | A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
 | Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
 
+The model of those two programs also says this:
+
+- burn: "Anyone can burn tokens whose owner is the incinerator or the System program. The token program asks for no
+  signature and no permission."
+- "A transfer of 0 lamports also succeeds from an account that belongs to another program."
+- changing a token account's authority: "An instruction with extra bytes at the end is accepted too."
+
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
-features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
-`virtual_address_space_adjustments`, `account_data_direct_mapping` and `raise_cpi_nesting_limit_to_8` off.
+features active on mainnet on 2026-12-31: `syscall_parameter_address_restrictions`,
+`virtual_address_space_adjustments`, `account_data_direct_mapping` and `replace_spl_token_with_p_token` on (p-token
+replaced the old token program); `raise_cpi_nesting_limit_to_8` off.
 
 A program's own theorems may assume more, and name it:
 

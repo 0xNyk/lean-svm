@@ -15,7 +15,7 @@ OUTSIDE = set(
     "FreezeAccount CopyOverlapping TransferFee TransferHook spl_token spl_token_2022 O_TRUNC copy2 killall pkill "
     "edit_file has_one "
     # Agave runtime features.
-    "account_data_direct_mapping raise_cpi_nesting_limit_to_8 syscall_parameter_address_restrictions "
+    "account_data_direct_mapping replace_spl_token_with_p_token raise_cpi_nesting_limit_to_8 syscall_parameter_address_restrictions "
     "virtual_address_space_adjustments "
     # Placeholders for the files and names of a program's own repository.
     "Allocate Assign gov Assumptions.lean Audit/Common.lean Audit/Core.lean Check.lean Dispatch.lean Fixtures.lean MyProg.lean "
