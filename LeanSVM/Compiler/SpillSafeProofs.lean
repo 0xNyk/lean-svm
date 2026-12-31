@@ -21,7 +21,7 @@ notation "framesEnd" => (0x200021000)
     Walk-domain constructors require a validated serialized input (`ModelsWalk`). -/
 def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   match spillAddr v with
-  | .bot | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound ..
+  | .bot | .accCount | .accCountGe .. | .accRem .. | .accIxLen | .acc0 _ | .ixBound ..
   | .accIdx .. | .accDupByte | .accWalkDataLen | .accWalkStride .. => False
   | .accWalk false (.accRead rem) => 0x400000000 ≤ w.toNat ∧ w.toNat + rem < 2 ^ 64
   | .accWalkOff (.accRead rem) off => 0 ≤ off ∧ off < (rem : Int) ∧
@@ -132,12 +132,12 @@ def SpillVal.isWalkStep : SpillVal → Bool
 
 def SpillVal.isWalk (v : SpillVal) : Bool :=
   v.isWalkStep || match v with
-    | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound ..
+    | .accCount | .accCountGe .. | .accRem .. | .accIxLen | .acc0 _ | .ixBound ..
     | .callerBox _ _ .hdrSafe => true
     | _ => false
 
 def SpillVal.isWalkIdxFree : SpillVal → Bool
-  | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound ..
+  | .accCount | .accCountGe .. | .accRem .. | .accIxLen | .acc0 _ | .ixBound ..
   | .callerBox ..
   | .accWalk false .atEnd | .accWalk false (.atEndIx _) | .accWalk false (.fixed _ _ _)
   | .accWalk false (.someAcc _) | .accWalk false (.nonDupOr _) | .accWalk false .progId
@@ -147,12 +147,26 @@ def SpillVal.isWalkIdxFree : SpillVal → Bool
   | .accWalkOff (.ixSpan _) _ | .accWalkOff (.accRead _) _ => true
   | v => !v.isWalk
 
+/-- The word of a loop counter in the walk's step at account `k`, of `len` accounts. -/
+def WalkDir.Holds (len k : Nat) (w : UInt64) : WalkDir → Prop
+  | .down => w = UInt64.ofNat (len - k)
+  | .up base hi => base ≤ k ∧ w = UInt64.ofNat (k - base) ∧ w.toNat ≤ hi
+
+theorem WalkDir.le_sound {d1 d2 : WalkDir} {len k : Nat} {w : UInt64} (le : d1.le d2 = true)
+    (holds : d1.Holds len k w) : d2.Holds len k w := by
+  cases d1
+  all_goals cases d2
+  all_goals try exact Bool.noConfusion le
+  · exact holds
+  · simp only [WalkDir.le, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at le
+    exact ⟨le.1 ▸ holds.1, le.1 ▸ holds.2.1, Nat.le_trans holds.2.2 le.2⟩
+
 def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (v : SpillVal) (w : UInt64) : Prop :=
   match v with
   | .accCount => w = UInt64.ofNat ws.accs.length
-  | .accCountGe m => m ≤ ws.accs.length ∧ w = UInt64.ofNat ws.accs.length
-  | .accRem idx => idx ≤ ws.accs.length ∧ w = UInt64.ofNat (ws.accs.length - idx)
+  | .accCountGe m hi => m ≤ ws.accs.length ∧ w = UInt64.ofNat ws.accs.length ∧ w.toNat ≤ hi
+  | .accRem idx hi => idx ≤ ws.accs.length ∧ w = UInt64.ofNat (ws.accs.length - idx) ∧ w.toNat ≤ hi
   | .accIxLen => w = ws.ixLen
   | .acc0 .dupByte => ∃ _hk : 0 < ws.accs.length,
       w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs 0)).toNat
@@ -217,11 +231,10 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
   | .accWalkOff kind off => kind.Satisfies ws k ∧ 0 ≤ off ∧
       off < kind.maxOff ∧
       w = accPtr ACC_MEM_LO ws.accs k + UInt64.ofNat off.toNat
-  | .accIdx down next inBounds =>
+  | .accIdx dir next inBounds =>
       (if next then k + 1 ≤ ws.accs.length ∧ !inBounds
        else k ≤ ws.accs.length ∧ (inBounds → k < ws.accs.length)) ∧
-      w = UInt64.ofNat (let k' := if next then k + 1 else k
-        if down then ws.accs.length - k' else k')
+      dir.Holds ws.accs.length (if next then k + 1 else k) w
   | .accDupByte => ∃ _hk : k < ws.accs.length,
       w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs k)).toNat
   | .accWalkDataLen => ∃ hk : k < ws.accs.length,
@@ -478,7 +491,7 @@ theorem modelsWalk_of_not_walkStep {ws : SpillWalkSpec} {k k' : Nat} {sp frameLo
   case callerBox _ _ z =>
     cases z
     all_goals exact hMod
-  all_goals simp_all [SpillVal.isWalkStep, SpillVal.ModelsWalk]
+  all_goals first | exact hMod | simp_all [SpillVal.isWalkStep]
 
 theorem modelsWalk_of_models {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {v : SpillVal} {w : UInt64} (hNo : v.isWalk = false)
@@ -822,6 +835,15 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
   case ixBound base step lo hi =>
     simp only [spillRange]
     exact ⟨model.2.2.1, model.2.2.2.1⟩
+  case accCountGe m hi =>
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr model.2.2⟩
+  case accRem idx hi =>
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr model.2.2⟩
+  case accIdx dir next inB =>
+    cases dir
+    · simp only [spillRange]
+      omega
+    · exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr model.2.2.2⟩
   all_goals try (simp only [SpillVal.ModelsWalk] at model
                  exact spillRange_models sp frameLo _ w model)
   all_goals simp only [spillRange]

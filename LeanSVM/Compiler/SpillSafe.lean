@@ -65,6 +65,17 @@ inductive Acc0Val where
   | fixedDataBound (idx : Nat) (slack : Nat := 0) (below : Nat := 18446744073709551615)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
+/-- How a loop over the accounts counts, at account `k`: `down`, the accounts that are left, or `up`, the accounts
+since `base`; the word of an `up` counter is at most `hi`. -/
+inductive WalkDir where
+  | down | up (base hi : Nat)
+  deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
+
+def WalkDir.le : WalkDir → WalkDir → Bool
+  | .down, .down => true
+  | .up b1 h1, .up b2 h2 => b1 == b2 && decide (h1 ≤ h2)
+  | _, _ => false
+
 inductive BoxZone where
   | any | hdrSafe | belowAcc
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
@@ -105,10 +116,15 @@ inductive SpillVal where
   | stackPtr (boxLo boxHi lo hi : Int)
   /-- A pointer into the allocation `[boxLo, boxHi)`. -/
   | regionPtr (boxLo boxHi lo hi : Int)
-  | accCount | accCountGe (minAccs : Nat) | accRem (idx : Nat) | accIxLen | acc0 (v : Acc0Val)
+  | accCount
+  /-- The number of accounts, at least `minAccs`; the word is at most `hi`. -/
+  | accCountGe (minAccs hi : Nat)
+  /-- The number of accounts from `idx` on; the word is at most `hi`. -/
+  | accRem (idx hi : Nat)
+  | accIxLen | acc0 (v : Acc0Val)
   | ixBound (base stride : Nat) (lo hi : Int)
   | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
-  | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
+  | accIdx (dir : WalkDir) (next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
   /-- `room` bytes from here are in no frame: input, below the stack, or above `0x200001000 + floor`. -/
   | noFrame (floor : Int) (room : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
@@ -121,6 +137,7 @@ def spillRange : SpillVal → Int × Int
   | .const v => (v.toNat, v.toNat)
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
   | .stride _ _ _ l h | .numAccs l h | .ixBound _ _ l h => (l, h)
+  | .accCountGe _ h | .accRem _ h | .accIdx (.up _ h) _ _ => (0, h)
   | .accDupByte | .acc0 .dupByte | .acc0 (.fixedDup _) => (0, 255)
   | .acc0 (.fixedDataLen _ m) => (m, 18446744073709551615)
   | .acc0 (.fixedDataBound _ _ b) => (0, b)

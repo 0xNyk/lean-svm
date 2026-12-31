@@ -1520,7 +1520,7 @@ private theorem stepSpillStmtWith_syscall_invoke {acc cert u spLo spHi stackAllo
   · cases hStep
 private theorem regs_of_env {sp frameLo : Int} {env : SpillEnv} {ir : IRState} {walk? : Option SpillWalkSpec}
     {clean : Bool} {k? : Option Nat} (hPre : SpillEnvModels sp frameLo env ir walk? clean k?) (r : VReg) :
-    (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) := by
+    (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) (ir.vregs r) := by
   cases walk? with
   | none => exact Or.inl (hPre.2 r)
   | some ws =>
@@ -3277,7 +3277,7 @@ private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi 
           split
           all_goals simp [writtenInsertVal, spillAddr]
         | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _
-          | accCount | accCountGe _ | accRem _ | ixBound _ _ _ _ | accIxLen | acc0 _ =>
+          | accCount | accCountGe _ _ | accRem _ _ | ixBound _ _ _ _ | accIxLen | acc0 _ =>
           simp [spillShiftAddrRangeCore, writtenInsertVal, spillAddr]
         | callerBox _ _ _ =>
           dsimp only [spillShiftAddrRangeCore, spillAddr]
@@ -9700,11 +9700,16 @@ def parseIxOnlySpillCert : SpillProgCert :=
     useAccWalk := true,
     entry :=
       ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩),
-        (5, ⟨[(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)], [], [], []⟩),
-        (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
-        (8, ⟨[(4, .accWalk false .dup), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
-        (7, ⟨[(4, .accWalk false .nonDup), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
-        (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)], [], [], []⟩)],
+        (5, ⟨[(4, .accWalk false .any), (5, .accIdx (.up 0 18446744073709551615) false false),
+          (1, .accCount)], [], [], []⟩),
+        (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx (.up 0 18446744073709551615) false true),
+          (1, .accCount)], [], [], []⟩),
+        (8, ⟨[(4, .accWalk false .dup), (5, .accIdx (.up 0 18446744073709551615) false true),
+          (1, .accCount)], [], [], []⟩),
+        (7, ⟨[(4, .accWalk false .nonDup), (5, .accIdx (.up 0 18446744073709551615) false true),
+          (1, .accCount)], [], [], []⟩),
+        (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx (.up 0 18446744073709551615) false false),
+          (1, .accCount)], [], [], []⟩)],
        ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false, .unknown, .unknown⟩,
        [], [], [], [], false, [], [], [], []⟩,
     helpers := [] }

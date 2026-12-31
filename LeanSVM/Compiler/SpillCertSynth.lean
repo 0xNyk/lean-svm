@@ -63,6 +63,16 @@ private def noFrameJoin (a b : SpillVal) (widen : Bool) : SpillVal :=
   | some (f1, r1), some (f2, r2) =>
       if widen && r2 < r1 then .unknown else .noFrame (min f1 f2) (min r1 r2)
   | _, _ => .unknown
+/-- The join of two upper bounds of a count. A bound that moves around a loop is given up. -/
+private def countMaxJoin (h1 h2 : Nat) (widen : Bool) : Nat :=
+  if widen && h1 < h2 then 18446744073709551615 else max h1 h2
+/-- The join of two counts of the accounts. -/
+private def countJoin (a b : SpillVal) (widen : Bool) : Option SpillVal :=
+  match a, b with
+  | .accCountGe m1 h1, .accCountGe m2 h2 => some (.accCountGe (min m1 m2) (countMaxJoin h1 h2 widen))
+  | .accCountGe .., .accCount | .accCount, .accCountGe .. => some .accCount
+  | .accRem i1 h1, .accRem i2 h2 => if i1 == i2 then some (.accRem i1 (countMaxJoin h1 h2 widen)) else none
+  | _, _ => none
 private def synthValJoinCore (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
   let base := match a, b with
@@ -77,8 +87,9 @@ private def synthValJoinCore (a b : SpillVal) (widen : Bool := false) : SpillVal
         if o1 == o2 then
           (walkKindJoin k1 k2).bind (fun k => if o1 < k.maxOff then some (.accWalkOff k o1) else none) |>.getD .unknown
         else .unknown
-    | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
-    | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
+    | .accIdx .down false b1, .accIdx .down false b2 => .accIdx .down false (b1 && b2)
+    | .accIdx (.up base1 h1) false b1, .accIdx (.up base2 h2) false b2 =>
+        if base1 == base2 then .accIdx (.up base1 (countMaxJoin h1 h2 widen)) false (b1 && b2) else .unknown
     | .acc0 (.fixedDataLen i1 m1), .acc0 (.fixedDataLen i2 m2) =>
         if i1 == i2 then .acc0 (.fixedDataLen i1 (min m1 m2)) else .unknown
     | .acc0 (.fixedDataBound i1 s1 b1), .acc0 (.fixedDataBound i2 s2 b2) =>
@@ -89,7 +100,6 @@ private def synthValJoinCore (a b : SpillVal) (widen : Bool := false) : SpillVal
         if !widen && 0 ≤ l && l ≤ h && n1 + max h1 h.toNat < 2 ^ 64 then .modRange n1 (max h1 h.toNat) else .unknown
     | .modRange n1 h1, .const c | .const c, .modRange n1 h1 =>
         if !widen && n1 + max h1 c.toNat < 2 ^ 64 then .modRange n1 (max h1 c.toNat) else .unknown
-    | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
     | .ixBound b1 s1 l1 h1, .ixBound b2 s2 l2 h2 =>
         let lo := if widen && l2 < l1 then 0 else min l1 l2
         let hi := if widen && h1 < h2 then 2 ^ 64 - 1 else max h1 h2
@@ -105,7 +115,7 @@ private def synthValJoinCore (a b : SpillVal) (widen : Bool := false) : SpillVal
     | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte
     | .acc0 (.fixedDup _), .const c | .const c, .acc0 (.fixedDup _) =>
         .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
-    | _, _ => spillValJoin a b widen
+    | _, _ => (countJoin a b widen).getD (spillValJoin a b widen)
   if base == .unknown then accReadJoin a b widen else base
 private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   match synthValJoinCore a b widen with
@@ -131,7 +141,7 @@ private def isFixedWalkPtr : SpillVal → Bool
   | _ => false
 
 private def isRemOrCount : SpillVal → Bool
-  | .accCount | .accCountGe _ | .accRem _ | .accIdx true false false => true
+  | .accCount | .accCountGe .. | .accRem .. | .accIdx .down false false => true
   | _ => false
 
 private def cleanWrittenLen (w : List (Int × Int)) (start : Int) (cap : Nat) : Nat :=
@@ -270,12 +280,10 @@ private def callSiteValJoinCore (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : 
     (maxW : Nat) (needClean useSomeAcc needAccRead : Bool) (a b : SpillVal) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
   let base := match a, b with
-    | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
-    | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
-    | .const c, .accIdx false false false =>
-        if c.toNat ≤ maxA then .accIdx false false false else .unknown
-    | .accIdx false false false, .const c =>
-        if c.toNat ≤ maxB then .accIdx false false false else .unknown
+    | .const c, .accIdx (.up base h) false false =>
+        if base + c.toNat ≤ maxA then .accIdx (.up base (max h c.toNat)) false false else .unknown
+    | .accIdx (.up base h) false false, .const c =>
+        if base + c.toNat ≤ maxB then .accIdx (.up base (max h c.toNat)) false false else .unknown
     | .accWalk false (.fixed i1 m1 nd1), .accWalk false (.fixed i2 m2 nd2) =>
         if i1 == i2 then .accWalk false (.fixed i1 (min m1 m2) (nd1 && nd2))
         else if i1 < maxA && i2 < maxB then
@@ -284,13 +292,14 @@ private def callSiteValJoinCore (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : 
         else if useSomeAcc && needAccRead then synthValJoin a b false
         else .accWalk false .any
     | _, _ =>
-        if isFixedWalkPtr a && isFixedWalkPtr b then
+        if let some v := countJoin a b false then v
+        else if isFixedWalkPtr a && isFixedWalkPtr b then
           if isFixedNonDup maxA a && isFixedNonDup maxB b then .accWalk false (.someAcc true)
           else if useSomeAcc && needAccRead then synthValJoin a b false
           else if isFixedInBounds maxA a && isFixedInBounds maxB b then
             .accWalk false (if useSomeAcc then .someAcc false else .inBounds)
           else .accWalk false .any
-        else if isRemOrCount a && isRemOrCount b then .accIdx true false false
+        else if isRemOrCount a && isRemOrCount b then .accIdx .down false false
         else synthValJoin a b false
   let isAccRead : SpillVal → Bool
     | .accWalk false (.accRead _) | .accWalkOff (.accRead _) _ => true
@@ -465,32 +474,51 @@ private def stripWalkStep (e : SpillEnv) : SpillEnv :=
 private def isWalkHeaderEnv (params : Array VReg) (env : SpillEnv) : Bool :=
   params.any fun p => match env.get p with | .accWalk false .any | .accIdx _ false false => true | _ => false
 
-private def promoteWalkEdge (params : Array VReg) (prev? : Option SpillEnv) (bound : SpillEnv) : Option SpillEnv :=
+/-- An `up` counter from `base` on, at the head of its loop: no bound but the word's. -/
+private def upFrom (base : Nat) : SpillVal := .accIdx (.up base 18446744073709551615) false false
+
+/-- The environment of a loop header that starts a walk or goes on with one. `kept` are the parameters that some jump
+passes on unchanged: a loop that keeps the number of accounts left counts up. -/
+private def promoteWalkEdge (params : Array VReg) (kept : VReg → Bool) (prev? : Option SpillEnv) (bound : SpillEnv) :
+    Option SpillEnv :=
   let hasInitWalk := params.any fun p => bound.get p == .inputPtr 8 8
   let hasInitIdx := params.any fun p => bound.get p == .const 0 || bound.get p == .accCount
   let hasStepWalk := params.any fun p =>
     match bound.get p with | .accWalk true .any | .accIdx _ true false => true | _ => false
-  let remIdx? := params.findSome? fun p => match bound.get p with | .accRem idx => some idx | _ => none
+  let remIdx? := params.findSome? fun p => match bound.get p with
+    | .accRem idx _ => if kept p then none else some idx
+    | _ => none
   let startsAt (idx : Nat) := fun p => match bound.get p with
     | .accWalk false (.fixed i _ _) => i == idx
     | _ => false
-  if let some idx := remIdx?.filter fun idx => params.any (startsAt idx) then
+  let upBase? : Option Nat := if remIdx?.isSome || !params.any (bound.get · == .const 0) then none else
+    bound.entries.findSome? fun e => match bound.get e.1 with
+      | .accRem idx _ => if params.any (startsAt idx) then some idx else none
+      | _ => none
+  if let some idx := upBase? then
     some <| normEnv <| params.foldl (fun acc p =>
       if startsAt idx p then acc.set p (.accWalk false .any)
-      else if bound.get p == .accRem idx then acc.set p (.accIdx true false false)
+      else if bound.get p == .const 0 then acc.set p (upFrom idx)
       else acc) (stripWalkStep bound)
+  else if let some idx := remIdx?.filter fun idx => params.any (startsAt idx) then
+    some <| normEnv <| params.foldl (fun acc p =>
+      if startsAt idx p then acc.set p (.accWalk false .any)
+      else match bound.get p with
+        | .accRem i _ => if i == idx then acc.set p (.accIdx .down false false) else acc
+        | _ => acc) (stripWalkStep bound)
   else if hasInitWalk && hasInitIdx then
     some <| normEnv <| params.foldl (fun acc p =>
       match bound.get p with
       | .inputPtr 8 8 => acc.set p (.accWalk false .any)
-      | .const 0 => acc.set p (.accIdx false false false)
-      | .accCount => acc.set p (.accIdx true false false)
+      | .const 0 => acc.set p (upFrom 0)
+      | .accCount => acc.set p (.accIdx .down false false)
       | _ => acc) (stripWalkStep bound)
   else if hasStepWalk && (prev?.map (isWalkHeaderEnv params) |>.getD false) then
     some <| normEnv <| params.foldl (fun acc p =>
       match bound.get p with
       | .accWalk true .any => acc.set p (.accWalk false .any)
-      | .accIdx d true false => acc.set p (.accIdx d false false)
+      | .accIdx (.up base _) true false => acc.set p (upFrom base)
+      | .accIdx .down true false => acc.set p (.accIdx .down false false)
       | _ => acc) (stripWalkStep bound)
   else none
 
@@ -696,7 +724,9 @@ private def updateEdge (loopHeaders : List BlockId) (blocks : List Block) (useWa
       let nextClean := if useWalk then prev.clean && srcClean else true
       let isHdr := tgt ∈ loopHeaders
       let cand := if useWalk && nextClean && isHdr then
-          (promoteWalkEdge tb.params prev.env? bound).getD (normEnv bound)
+          let kept (p : VReg) : Bool := blocks.any fun b => b.term.edges.any fun e =>
+            e.1 == tgt && (tb.params.zip e.2).any fun q => q.1 == p && q.2 == p
+          (promoteWalkEdge tb.params kept prev.env? bound).getD (normEnv bound)
         else normEnv bound
       let effWiden := widen && isHdr
       let joined0 := joinOptEnv prev.env? cand effWiden

@@ -1070,15 +1070,15 @@ def evilWalkSpillCert : SpillProgCert :=
     entry :=
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
           (5, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .any),
-            (5, .accIdx true false false), (1, .accCount)] }),
+            (5, .accIdx .down false false), (1, .accCount)] }),
           (6, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .inBounds),
-            (5, .accIdx true false true), (1, .accCount)] }),
+            (5, .accIdx .down false true), (1, .accCount)] }),
           (8, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .dup),
-            (5, .accIdx true false true), (1, .accCount)] }),
+            (5, .accIdx .down false true), (1, .accCount)] }),
           (7, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .nonDup),
-            (5, .accIdx true false true), (1, .accCount)] }),
+            (5, .accIdx .down false true), (1, .accCount)] }),
           (10, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .atEnd),
-            (5, .accIdx true false false), (1, .accCount)] })],
+            (5, .accIdx .down false false), (1, .accCount)] })],
         summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ } }
 private def evilWalkBadEntry : Func :=
   { evilWalkEntry with
@@ -1299,9 +1299,12 @@ def stepHelperSpillCert : SpillProgCert :=
     helpers := [
       ("fn_1_",
         { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
-            (5, { entries := [(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)] }),
-            (6, { entries := [(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)] }),
-            (10, { entries := [(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)] })],
+            (5, { entries := [(4, .accWalk false .any), (5, .accIdx (.up 0 18446744073709551615) false false),
+              (1, .accCount)] }),
+            (6, { entries := [(4, .accWalk false .inBounds), (5, .accIdx (.up 0 18446744073709551615) false true),
+              (1, .accCount)] }),
+            (10, { entries := [(4, .accWalk false .atEnd), (5, .accIdx (.up 0 18446744073709551615) false false),
+              (1, .accCount)] })],
           summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false, .unknown, .unknown⟩ }),
       ("fn_2_",
         { blocks := [(0, { entries := [(20, .accWalk false .inBounds)] }),

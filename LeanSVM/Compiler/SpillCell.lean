@@ -181,15 +181,14 @@ theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} 
   case noFrame f r => exact absurd ⟨f, r, rfl⟩ hNF
   all_goals cases hOk
 
-/-- A value `syscallKeepsCell` can accept nothing about. The values of the account walk are of this kind, so a register
-that holds one needs no model here. -/
-def Opaque (v : SpillVal) : Prop :=
+/-- A value of the account walk: `syscallKeepsCell` accepts nothing about it but the upper bound of a count. -/
+def Opaque (v : SpillVal) (w : UInt64) : Prop :=
   (∀ spHi n, cellSpan spHi v n = true → n = 0) ∧ (∀ n, v ≠ .const n) ∧ (∀ l h, v ≠ .range l h) ∧
-  (∀ l h m c, v ≠ .bits l h m c)
+  (∀ l h m c, v ≠ .bits l h m c) ∧ (∀ m h, v = .accCountGe m h ∨ v = .accRem m h → w.toNat ≤ h)
 
-/-- In a run with an account walk, a value either has its plain model or is one nothing is accepted about. -/
+/-- In a run with an account walk, a value either has its plain model or is `Opaque`. -/
 theorem walk_models_or_opaque {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal} {w : UInt64}
-    (h : v.ModelsWalk ws k sp frameLo w) : v.Models sp frameLo w ∨ Opaque v := by
+    (h : v.ModelsWalk ws k sp frameLo w) : v.Models sp frameLo w ∨ Opaque v w := by
   cases v
   case callerBox cl n z =>
     cases z
@@ -198,7 +197,19 @@ theorem walk_models_or_opaque {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} 
       | exact Or.inl h.1
   all_goals first
     | exact Or.inl h
-    | exact Or.inr ⟨fun _ _ => (by simp only [cellSpan, spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, beq_iff_eq]; exact fun ok => ok.1.1), (by intro _ e; cases e), (by intro _ _ e; cases e), (by intro _ _ _ _ e; cases e)⟩
+    | (refine Or.inr ⟨fun _ _ => ?_, ?_, ?_, ?_, ?_⟩
+       · simp only [cellSpan, spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, beq_iff_eq]
+         exact fun ok => ok.1.1
+       · intro _ e
+         cases e
+       · intro _ _ e
+         cases e
+       · intro _ _ _ _ e
+         cases e
+       · intro _ _ e
+         rcases e with e | e
+         all_goals cases e
+         all_goals exact h.2.2)
 
 /-- `stmtKeepsCell_ptr` in a run with an account walk. -/
 theorem stmtKeepsCell_ptr_walk {ws : SpillWalkSpec} {idx : Nat} {sp spHi frameLo : Int} {p : SpillVal}
@@ -209,7 +220,7 @@ theorem stmtKeepsCell_ptr_walk {ws : SpillWalkSpec} {idx : Nat} {sp spHi frameLo
   have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
   have pos : 0 < rodataStride sz := by cases sz <;> decide
   have cell : stackCell.toNat = 8590196728 := by decide
-  have other : p.Models sp frameLo w ∨ Opaque p → cellSpan spHi p (rodataStride sz) = true →
+  have other : p.Models sp frameLo w ∨ Opaque p w → cellSpan spHi p (rodataStride sz) = true →
       ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
     intro model span k hk
     refine Away.ne (n := memSizeNat sz) ?_ hk
@@ -284,6 +295,7 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
     match a i with
     | .const n => check n.toNat
     | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
+    | .accCountGe _ h | .accRem _ h => check h
     | _ => false
   match sym with
   | "sol_log_64_" | "sol_log_compute_units_" => true
@@ -398,13 +410,21 @@ private theorem upTo_bound {v : SpillVal} {check : Nat → Bool}
     (ok : (match v with
       | .const n => check n.toNat
       | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
+      | .accCountGe _ h | .accRem _ h => check h
       | _ => false) = true) {sp frameLo : Int} {w : UInt64}
-    (hM : v.Models sp frameLo w ∨ Opaque v) : ∃ n, w.toNat ≤ n ∧ check n = true := by
+    (hM : v.Models sp frameLo w ∨ Opaque v w) : ∃ n, w.toNat ≤ n ∧ check n = true := by
+  by_cases count : ∃ m h, v = .accCountGe m h ∨ v = .accRem m h
+  · obtain ⟨m, h, eq⟩ := count
+    refine ⟨h, hM.elim (fun plain => ?_) (fun op => op.2.2.2.2 m h eq), ?_⟩
+    all_goals rcases eq with rfl | rfl
+    all_goals first | exact ok | exact False.elim plain
   have plain : v.Models sp frameLo w := hM.resolve_right fun op => by
     cases v
     case const n => exact op.2.1 _ rfl
     case range l h => exact op.2.2.1 _ _ rfl
-    case bits l h m c => exact op.2.2.2 _ _ _ _ rfl
+    case bits l h m c => exact op.2.2.2.1 _ _ _ _ rfl
+    case accCountGe m h => exact count ⟨m, h, .inl rfl⟩
+    case accRem m h => exact count ⟨m, h, .inr rfl⟩
     all_goals cases ok
   have inside := (spillRange_models sp frameLo v w plain).2
   cases v
@@ -417,19 +437,21 @@ private theorem upTo_bound {v : SpillVal} {check : Nat → Bool}
     dsimp only at ok
     rw [Bool.and_eq_true, decide_eq_true_eq] at ok
     exact ⟨_, by simp only [spillRange] at inside; omega, ok.2⟩
+  case accCountGe m h => exact absurd ⟨m, h, .inl rfl⟩ count
+  case accRem m h => exact absurd ⟨m, h, .inr rfl⟩ count
   all_goals cases ok
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
 theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
-    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) (ir.vregs r))
     (hOk : syscallKeepsCell spHi env sym args = true)
     (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
     ∀ a : UInt64, stackCell.toNat ≤ a.toNat → a.toNat < stackCell.toNat + 8 → mem' a = ir.mem a := by
   intro a ha ha'
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
   let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
-  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) (w i) := fun i => by
     by_cases h : i < args.size
     · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
       exact hRegs _
@@ -586,7 +608,7 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
   · cases hOk
 
 private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n : Nat}
-    (hM : p.Models sp frameLo w ∨ Opaque p) (hOk : cellSpan spHi p n = true) (hB : spillInBuffer p = true)
+    (hM : p.Models sp frameLo w ∨ Opaque p w) (hOk : cellSpan spHi p n = true) (hB : spillInBuffer p = true)
     (ha : a.toNat < 0x200001000) : Away w n a := by
   cases p with
   | regionPtr bl bh l h =>
@@ -605,7 +627,7 @@ private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : U
 
 /-- A call to another program that `syscallKeepsCell` accepts keeps its header and its info array off the cell. -/
 theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : Array VReg} {ir : IRState}
-    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) (ir.vregs r))
     (hOk : syscallKeepsCell spHi env "sol_invoke_signed_c" args = true) :
     (∀ i < 56 * (evalCallArgs ir args).2.2.1.toNat, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
       a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).2.1 + UInt64.ofNat i) ∧
@@ -617,7 +639,7 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
         ((args[1]?.map env.get).getD .unknown).Models sp frameLo (evalCallArgs ir args).2.1) := by
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
   let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
-  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) (w i) := fun i => by
     by_cases h : i < args.size
     · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
       exact hRegs _
@@ -671,14 +693,14 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
 theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
     (hPda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address")
-    (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) (ir.vregs r))
     (hOk : syscallKeepsCell spHi env sym args = true)
     (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
     ∀ a : UInt64, a.toNat < 0x200001000 → mem' a = ir.mem a := by
   intro a ha
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
   let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
-  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) (w i) := fun i => by
     by_cases h : i < args.size
     · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
       exact hRegs _

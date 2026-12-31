@@ -59,6 +59,7 @@ private def shortenPrefixes (s : String) : String :=
     "Compiler.LowerCertificate.LowerRule.",
     "Compiler.OptStep.",
     "Compiler.OptStepCert.",
+    "Compiler.WalkDir.",
     "Compiler.SpillVal.",
     "Compiler.SpillAddr.",
     "Compiler.LowerRegFacts.RegFact.",

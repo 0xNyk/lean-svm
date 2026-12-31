@@ -6,14 +6,14 @@
 
   Every test compiles purely in the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`).
 -/
-import LeanSVM.Compiler.SpillTransfer
+import LeanSVM.Compiler.SpillCell
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
 namespace LeanSVM.Compiler.SpillTransfer.Tests
 
-open LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.SpillTransfer
+open LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.SpillTransfer LeanSVM.Compiler.SpillReachability
 
 /-! ### 1. Positive `spillBinTransfer` Tests (`callerBox .hdrSafe + ixBound`) -/
 
@@ -85,6 +85,67 @@ theorem matcher_copy_store_tail_overflow_rejected :
     let mid := spillStmtEnvRange sp sp frameLo 0 pre matcherAddStmt true true
     checkSpillStmtRange sp sp frameLo 0 mid mid matcherStoreStmt true true = false := by
   decide
+
+/-! ### 4. A loop that counts up over the accounts from account 4 on (`aeyakovenko/lean-svm#299`)
+
+Register 1 is the cursor, 2 the counter, 3 the number of accounts from account 4 on. -/
+
+private def upEnv (cursor counter left : SpillVal) : SpillEnv := { entries := [(1, cursor), (2, counter), (3, left)] }
+/-- The head of the loop, and the environment in front of it. -/
+private def head : SpillEnv :=
+  upEnv (.accWalk false .any) (.accIdx (.up 4 18446744073709551615) false false) (.accRem 4 16)
+private def before (account start idx : Nat) : SpillEnv :=
+  upEnv (.accWalk false (.fixed account 0 false)) (.const (UInt64.ofNat start)) (.accRem idx 16)
+
+theorem up_enters : checkWalkEdgeRem (before 4 0 4) head = true := by decide
+/-- The cursor is at another account than the counter says. -/
+theorem up_other_cursor_rejected : checkWalkEdgeRem (before 3 0 4) head = false := by decide
+theorem up_other_start_rejected : checkWalkEdgeRem (before 4 1 4) head = false := by decide
+theorem up_other_count_rejected : checkWalkEdgeRem (before 4 0 3) head = false := by decide
+
+/-- One more account is there when the counter is below the number of accounts from its own base on, and only then. -/
+theorem up_below_count :
+    (spillRefineBranch head (.brCmp .ult 2 3 0 #[] 0 #[]) true true).get 1 = .accWalk false .inBounds := rfl
+theorem up_not_below_count :
+    (spillRefineBranch head (.brCmp .ult 2 3 0 #[] 0 #[]) false true).get 1 = .accWalk false .atEnd := rfl
+theorem up_below_other_count :
+    (spillRefineBranch (upEnv (.accWalk false .any) (.accIdx (.up 4 16) false false) (.accRem 3 16))
+      (.brCmp .ult 2 3 0 #[] 0 #[]) true true).get 1 = .accWalk false .any := rfl
+theorem up_below_const :
+    (spillRefineBranch head (.brCmpImm .ult 2 16 0 #[] 0 #[]) true true).get 1 = .accWalk false .any ∧
+      (spillRefineBranch head (.brCmpImm .ult 2 16 0 #[] 0 #[]) true true).get 2 =
+        .accIdx (.up 4 15) false false := ⟨rfl, rfl⟩
+
+/-- The counter goes on only after the comparison, and it is a number for every other rule. -/
+theorem up_next :
+    spillBinTransfer .add64 (.accIdx (.up 4 15) false true) (.const 1) = .accIdx (.up 4 16) true false := rfl
+theorem up_next_unchecked :
+    spillBinTransfer .add64 (.accIdx (.up 4 15) false false) (.const 1) = .range 1 16 := rfl
+theorem up_offset : spillBinTransfer .mul64 (.accIdx (.up 4 15) false true) (.const 56) = .range 0 840 := rfl
+
+/-! ### 5. The upper bound of a count -/
+
+/-- A comparison of one count bounds every count. -/
+theorem count_bounds_all :
+    let env := upEnv (.accCountGe 4 18446744073709551615) (.accRem 2 18446744073709551615)
+      (.accRem 4 18446744073709551615)
+    let env' := spillRefineBranch env (.brCmpImm .ule 3 16 0 #[] 0 #[]) true true
+    env'.get 1 = .accCountGe 4 20 ∧ env'.get 2 = .accRem 2 18 ∧ env'.get 3 = .accRem 4 16 := ⟨rfl, rfl, rfl⟩
+theorem count_other_side_unbounded :
+    let env := upEnv .unknown .unknown (.accRem 4 18446744073709551615)
+    (spillRefineBranch env (.brCmpImm .ule 3 16 0 #[] 0 #[]) false true).get 3 = .accRem 4 18446744073709551615 :=
+  rfl
+
+/-- A call to another program, with an array of `count` account infos in a buffer that has room for 16. -/
+private def callKeeps (count : SpillVal) : Bool :=
+  syscallKeepsCell 0x200001000
+    { entries := [(1, .regionPtr 131072 258040 131072 131072), (2, .regionPtr 131072 258040 257144 257144),
+        (3, count)] }
+    "sol_invoke_signed_c" #[1, 2, 3]
+
+theorem call_bounded_count : callKeeps (.accRem 4 16) = true := by decide
+theorem call_unbounded_count_rejected : callKeeps (.accRem 4 18446744073709551615) = false := by decide
+theorem call_too_many_rejected : callKeeps (.accRem 4 17) = false := by decide
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from
