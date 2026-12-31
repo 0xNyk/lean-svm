@@ -29,7 +29,7 @@ lake build lean-svm \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
   LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.DslPassedTest \
-  LeanSVM.Svm.CheckerWalkFixtures.Program Examples.ClockReplay
+  LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade Examples.ClockReplay
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -154,6 +154,8 @@ passes "$passed" "$passed.signedForward" certifiedElf_so
 # `PassedWalk.Walk.entry`: a walk over the accounts after the declared ones. It makes no call.
 walk=LeanSVM.Svm.CheckerWalkFixtures.Program
 passes "$walk" "$walk.entry" certifiedElf_so
+# `AskHandler.entry`: a program that asks another one and reads its answer, behind `CheckedDispatch.upTo`.
+passes Examples.MatcherTrade Examples.MatcherTrade.entry certifiedElf_so
 # `callEntry` passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a

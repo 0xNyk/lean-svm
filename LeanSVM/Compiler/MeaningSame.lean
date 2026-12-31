@@ -4909,7 +4909,7 @@ elab_rules : tactic
       UInt16.reduceAnd, UInt16.reduceOr, UInt16.reduceXor, UInt16.reduceShiftLeft, UInt16.reduceShiftRight,
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
-      derivedBeq, literalEq, literalLt, literalLe, minNat, widen8, widen16, widen32,
+      derivedBeq, literalEq, literalLt, literalLe, minNat, Nat.reduceAdd, widen8, widen16, widen32,
       UInt64.sub_self, zeroSubEqZero64, subAddAddCancel64, subAddAddCancelLeft64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
