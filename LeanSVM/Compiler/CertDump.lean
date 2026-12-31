@@ -1427,6 +1427,27 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.LabelTree\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
+open RuntimeFrameSafety SpillReachability ProgramRefinement in
+/-- For a message only: where `checkSpillProgFrame` refuses, as the first function with a block it refuses, the block,
+and its first refused statement, or the jump or return that ends it. -/
+private def spillRefusal (layout : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (sp : Int)
+    (cert : SpillProgCert) (p : Program) : String := Id.run do
+  for u in [:p.helpers.size + 1] do
+    let some (d, fc, f) := spillNodeInfo layout ec hs sp cert p u | continue
+    if (depthsOfNode p layout.maxDepth u).isEmpty then continue
+    let place := s!"function `{f.name}`"
+    for b in f.blocks do
+      if spillNodeBlock cert p u d fc f b then continue
+      let some entry := lookupKey fc.blocks b.id | return s!"{place}, block {b.id}, which has no certificate"
+      let mut st : SpillState := (entry, blockWritten fc b.id, !cert.useAccWalk || b.id ∈ d.clean)
+      for s in b.stmts do
+        let some next := spillNodeRun cert p u d f st [s]
+          | return s!"{place}, block {b.id}, statement `{(formatStmt s).trimAscii}`"
+        st := next
+      return s!"{place}, block {b.id}, the jump or return at its end"
+    unless spillNodeHead cert p u d fc f do return s!"{place}, the summary of its calls"
+  return "the bounds of the whole program"
+
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
     Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
     certificate BEFORE returning `.ok` (fail-closed). -/
@@ -1475,18 +1496,21 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   if allocates then
     unless CellNormal.checkNormal facts res.rawProg norm && norm.allocates do
       throw "renderCursorCertModule: the rewrite of a program with a stack allocation failed its check"
-    unless RuntimeFrameSafety.checkFrameLayout cellFrame norm &&
-        RuntimeFrameSafety.checkCertFrames cellFrame (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) &&
-        SpillReachability.checkSpillProgFrame cellFrame (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) (ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill norm &&
-        CellCheck.checkArity norm &&
-        HostSafeCert.checkCertAllocMatch norm (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) do
-      throw ("renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell" ++
-        if HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c" then
-          ", or a call to another program passes account infos that are not in a stack buffer of the program"
-        else "")
+    let cellEntry := CellCheck.noSpill norm.entry
+    let cellHelpers := norm.helpers.toList.map CellCheck.noSpill
+    unless RuntimeFrameSafety.checkFrameLayout cellFrame norm do
+      throw ("renderCursorCertModule: a program with a stack allocation: a stack frame above 4096 bytes, or calls " ++
+        "nested too deeply (checkFrameLayout)")
+    unless RuntimeFrameSafety.checkCertFrames cellFrame cellEntry cellHelpers do
+      throw "renderCursorCertModule: a program with a stack allocation: a stack frame is too large (checkCertFrames)"
+    unless SpillReachability.checkSpillProgFrame cellFrame cellEntry cellHelpers sp cellSpill norm do
+      throw ("renderCursorCertModule: a load or store is not shown to stay off the stack cell and the saved " ++
+        "registers, or the pointers or the count of a syscall are not bounded (checkSpillProgFrame of the rewrite): " ++
+        spillRefusal cellFrame cellEntry cellHelpers sp cellSpill norm)
+    unless CellCheck.checkArity norm do
+      throw "renderCursorCertModule: a call passes another number of arguments than its function takes (checkArity)"
+    unless HostSafeCert.checkCertAllocMatch norm cellEntry cellHelpers do
+      throw "renderCursorCertModule: a frame certificate has another frame size than its function (checkCertAllocMatch)"
     unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
         HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
@@ -1499,7 +1523,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     throw "renderCursorCertModule: synthesized cert frames failed checkCertFrames"
   unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp
       spillCert res.optProg do
-    throw "renderCursorCertModule: synthesized SpillProgCert failed checkSpillProgFrame"
+    throw ("renderCursorCertModule: synthesized SpillProgCert failed checkSpillProgFrame: " ++
+      spillRefusal layout res.entryCert res.helperCerts sp spillCert res.optProg)
   unless res.optProg.entry.params == #[entryParam] do
     throw "renderCursorCertModule: entry function does not have single pointer parameter"
   let allocMatch := checkCertAllocMatch res.optProg res.entryCert res.helperCerts
