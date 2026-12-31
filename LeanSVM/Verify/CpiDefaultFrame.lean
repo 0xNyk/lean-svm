@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.RuntimeCpiPrivacy
 import LeanSVM.Verify.Cpi
 import LeanSVM.Verify.CpiPolicyNested
+import LeanSVM.Verify.MemBytes
 
 /-!
 # What `defaultCpiHandler` writes (`lean-svm#185`)
@@ -294,6 +295,12 @@ private theorem zero_keys {mem : UInt64 → UInt8} {a b : UInt64} (ha : memIsZer
   simp only [memIsZero32, beq_iff_eq, UInt64.or_eq_zero_iff] at ha hb
   simp [memEq32, ha.1.1.1, ha.1.1.2, ha.1.2, ha.2, hb.1.1.1, hb.1.1.2, hb.1.2, hb.2]
 
+/-- Writing back the word that was read changes nothing. -/
+private theorem write_back (m : UInt64 → UInt8) (q : UInt64) : memWriteU64 m q (memReadU64 m q) = m := by
+  let s : SvmState := { SvmState.empty with mem := m }
+  rw [memReadU64_eq_readU64 s q, memWriteU64_eq_writeU64_fun s]
+  exact congrArg SvmState.mem (MemBytes.writeU64_readU64_self s q)
+
 /-- A debit of another word, then a write that, if it is to this word, does not lower it. -/
 private theorem word_moved {mem m : UInt64 → UInt8} {p src dst v w : UInt64} (fits : p.toNat + 8 ≤ 2 ^ 64)
     (srcFits : src.toNat + 8 ≤ 2 ^ 64) (dstFits : dst.toNat + 8 ≤ 2 ^ 64)
@@ -490,6 +497,12 @@ theorem defaultCpiHandler_keeps_lamports {mem mem' : UInt64 → UInt8} {inv : Cp
            CpiClearOf.data8, CpiClearOf.copy, CpiClearOf.copyHead, CpiClearOf.zero, CpiClearOf.zeroAt,
            CpiClearOf.infoLength, CpiClearOf.owner, CpiClearOf.slotLength]
        done)
+  -- a System `Transfer` of 0 writes back what it read; the source may belong to any program
+  all_goals
+    try
+      (by_cases nothing : memReadU64 mem (inv.dataPtr + 4) = 0
+       · rw [nothing, UInt64.sub_zero, write_back, UInt64.add_zero, write_back]
+         exact UInt64.le_refl _)
   -- the rest move lamports: the debited account, the first one, is one that the callee owns
   all_goals
     have owned : memEq32 mem a.ownerPtr inv.progKeyPtr = true := by
@@ -497,7 +510,11 @@ theorem defaultCpiHandler_keeps_lamports {mem mem' : UInt64 → UInt8} {inv : Cp
         -- System `Transfer`: the program and the account are both zero
         | (have zero : memIsZero32 mem a.ownerPtr = true := by
              cases h : memIsZero32 mem a.ownerPtr
-             · exact absurd (by simp [h]) ‹¬(_ || !memIsZero32 mem a.ownerPtr) = true›
+             · have moves : (memReadU64 mem (inv.dataPtr + 4)).toNat ≠ 0 := fun e =>
+                 ‹¬memReadU64 mem (inv.dataPtr + 4) = 0› (UInt64.toNat_inj.mp e)
+               refine absurd ?_ ‹¬(_ || (_ != 0 && !memIsZero32 mem a.ownerPtr)) = true›
+               rw [h, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne]
+               exact .inr ⟨moves, rfl⟩
              · rfl
            exact zero_keys zero (by assumption))
         -- SPL transfers
