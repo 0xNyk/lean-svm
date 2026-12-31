@@ -427,18 +427,26 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurr
       if let some e ← reduceProj? act then return ← change e
       throwError "calm: cannot see what this does:{indentExpr act}"
   if (Lean.Elab.WF.eqnInfoExt.find? (← getEnv) name).isSome then
-    -- a loop: prove it for all arguments by the induction of its recursion
-    let info ← getConstInfo name
-    let statement ← forallTelescope info.type fun xs _ => do
-      mkForallFVars xs (← mkAppM ``Calm #[mkAppN head xs])
+    -- a loop: prove it for all values of the arguments that change, by the induction of its recursion; an argument
+    -- that every round hands on keeps its value, so that what is read from it can still be computed
+    let some info := Lean.Elab.WF.eqnInfoExt.find? (← getEnv) name | throwError "calm: no recursion of {name}"
+    let args := act.getAppArgs
+    let fixed := info.fixedParamPerms.perms[info.declNames.idxOf name]!
+    let changing := (Array.range args.size).filter fun i => !fixed.isFixed i
+    let statement ← forallBoundedTelescope (← inferType head) args.size fun xs _ => do
+      let all ← mkForallFVars (changing.map (xs[·]!)) (← mkAppM ``Calm #[mkAppN head xs])
+      let kept := (Array.range args.size).filter fixed.isFixed
+      return all.replaceFVars (kept.map (xs[·]!)) (kept.map (args[·]!))
     let loop ← mkFreshExprSyntheticOpaqueMVar statement
-    let (xs, body) ← loop.mvarId!.introN (← forallTelescope info.type fun xs _ => pure xs.size)
-    let ids ← body.withContext <| xs.mapM fun x => return mkIdent (← x.getUserName)
+    let (xs, body) ← loop.mvarId!.introN changing.size
+    let written ← body.withContext do
+      let all := (changing.zip xs).foldl (init := args) fun all (i, x) => all.set! i (.fvar x)
+      let params := (← getFunInfo head).paramInfo
+      ((Array.range args.size).filter fun i => (params[i]?.map (·.isExplicit)).getD true).mapM fun i =>
+        Term.exprToSyntax all[i]!
     let f := mkIdent name
-    again (← run body `(tactic| fun_induction $f $ids*))
-    let proof := mkAppN loop act.getAppArgs
-    unless ← isDefEq (← goal.getType) (← inferType proof) do throwError "calm: the loop {name} does not fit"
-    goal.assign proof
+    again (← run body `(tactic| fun_induction $f $written*))
+    goal.assign (mkAppN loop (changing.map (args[·]!)))
     return
   if let some e ← unfoldProjInst? act then return ← change e.headBeta
   if let some e ← withDefault <| unfoldDefinition? act then return ← change e.headBeta
