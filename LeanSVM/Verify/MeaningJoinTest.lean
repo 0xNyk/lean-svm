@@ -1630,6 +1630,25 @@ theorem chosenByFacts (f : UInt64 → SolanaM Unit) (tag x y : UInt64)
       Lean.Elab.Tactic.evalTactic (← `(tactic| obtain ⟨_, _, _⟩ : ∃ u v : UInt64, u ≤ v := ⟨0, 0, by decide⟩))
   svm_same [] [] []
 
+/-- An arm of an `if` that asks the same again, after a join: nothing is split on the condition, whose words are a
+minimum of three. -/
+theorem armAsksAgain (f : UInt64 → SolanaM Unit) (a b d x y m : UInt64) :
+    (f 0 >>= fun _ => f m) =
+      (f (if x ≤ y - (if a ≤ b then if d ≤ a then d else a else if d ≤ b then d else b) then 0
+          else if x ≤ y - (if a ≤ b then if d ≤ a then d else a else if d ≤ b then d else b) then m else 0) >>= fun _ =>
+        f (if x ≤ y - (if a ≤ b then if d ≤ a then d else a else if d ≤ b then d else b) then
+            (if x ≤ y - (if a ≤ b then if d ≤ a then d else a else if d ≤ b then d else b) then m else 0)
+          else m)) := by
+  run_tac
+    for _ in [0:100] do
+      Lean.Elab.Tactic.evalTactic (← `(tactic| obtain ⟨_, _, _⟩ : ∃ u v : UInt64, u ≤ v := ⟨0, 0, by decide⟩))
+  svm_same [] [] []
+
+run_elab do
+  let some proof := (← Lean.getConstInfo ``armAsksAgain).value? (allowOpaque := true) | throwError "no proof"
+  if (proof.find? fun e => e.isConstOf ``LeanSVM.Compiler.Meaning.walk_cases || e.isConstOf ``Decidable.byCases).isSome then
+    throwError "split on a condition that decides nothing"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the

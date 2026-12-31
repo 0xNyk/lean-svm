@@ -387,6 +387,14 @@ theorem ite_known_false {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c =
     (if c then x else y) = y :=
   ite_eq_right (of_eq_false h)
 
+theorem ite_then_same {α : Type} (c : Prop) [i : Decidable c] [j : Decidable c] (a b d : α) :
+    @ite α c i (@ite α c j a b) d = @ite α c i a d := by
+  by_cases h : c <;> simp [h]
+
+theorem ite_else_same {α : Type} (c : Prop) [i : Decidable c] [j : Decidable c] (a b d : α) :
+    @ite α c i a (@ite α c j b d) = @ite α c i a d := by
+  by_cases h : c <;> simp [h]
+
 theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @ite α c i x y = @ite α c j x y := by
   cases Subsingleton.elim i j
   rfl
@@ -971,6 +979,9 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
     if let some f := conds[plain]? then return ← said f.holds f.proof
+    -- A join can leave the same word on both sides.
+    if let (``LE.le, #[.const ``UInt64 _, _, a, b]) := plain.getAppFnArgs then
+      if a == b then return ← said true (← mkEqTrue (mkApp (mkConst ``UInt64.le_refl) a))
     match c with
     | .app (.app (.const ``Or _) a) b =>
       let left ← known? a
@@ -1025,6 +1036,16 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
   let ctx ← Simp.mkContext { zeta := false, iota := false, beta := false, proj := false }
   let post (e : Expr) : SimpM Simp.Step := do
     if let some r ← constantIf? e then return .visit r
+    -- An arm that asks the same again has only one of its own arms left.
+    if e.isAppOfArity ``ite 5 && !(e.getArg! 0).isAppOf ``SolanaM then
+      let a := e.getAppArgs
+      for (arm, lemmaName, taken) in [(3, ``ite_then_same, 3), (4, ``ite_else_same, 4)] do
+        let inner := a[arm]!
+        unless inner.isAppOfArity ``ite 5 && inner.getArg! 1 == a[1]! do continue
+        let b := inner.getAppArgs
+        let args := if arm == 3 then #[b[3]!, b[4]!, a[4]!] else #[a[3]!, b[3]!, b[4]!]
+        let proof ← mkAppOptM lemmaName ((#[a[0]!, a[1]!, a[2]!, b[2]!] ++ args).map some)
+        return .visit { expr := mkAppN e.getAppFn (a.set! arm b[taken]!), proof? := proof }
     -- What is known can leave a value that no longer depends on the other conditions.
     if e.isAppOfArity ``ite 5 && !(e.getArg! 0).isAppOf ``SolanaM && e.getArg! 3 == e.getArg! 4 then
       return .done { expr := e.getArg! 3, proof? := ← mkAppOptM ``ite_self ((e.getAppArgs.extract 0 4).map some) }
@@ -2246,6 +2267,23 @@ where
         (a.getAppArgs.zip b.getAppArgs).foldl (fun s (a, b) => go a b s) s
       else (s.1, s.2.push (a, b))
 
+/-- The places where `a` and `b` differ, with an `if` as one place unless both ask about the same words: two tests
+of different kinds have nothing to do with each other. -/
+partial def placesApart (a b : Expr) : Array (Expr × Expr) :=
+  (go a b ({}, #[])).2
+where
+  go (a b : Expr) (s : Std.HashSet (Expr × Expr) × Array (Expr × Expr)) :
+      Std.HashSet (Expr × Expr) × Array (Expr × Expr) :=
+    if a == b || s.1.contains (a, b) then s
+    else
+      let s := (s.1.insert (a, b), s.2)
+      let alike := !a.isAppOfArity ``ite 5 || !b.isAppOfArity ``ite 5 ||
+        let c := a.getArg! 1; let d := b.getArg! 1
+        c.getAppFn == d.getAppFn && c.getAppArgs.any fun x => x.hasFVar && d.getAppArgs.contains x
+      if alike && a.isApp && b.isApp && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
+        (a.getAppArgs.zip b.getAppArgs).foldl (fun s (a, b) => go a b s) s
+      else (s.1, s.2.push (a, b))
+
 /-- The side that `e` is, where `e` applies a definition that is an `if` and a number among the arguments decides it.
 The other side can be anything, so the two are not to be compared part by part. -/
 def chosenByNumber? (e : Expr) : MetaM (Option Expr) := do
@@ -2390,7 +2428,11 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- A condition can stand inside a value on one side and around it on the other, or in what is known.
     let inner (e : Expr) := e.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
       ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
-    let some i := inner (← mkEq l r) | do
+    -- What stands in both sides alike needs no split. So the condition is first looked for where the sides differ,
+    -- on the compiled side before the source, and only then anywhere: splits on the rest would come again in each of
+    -- its branches.
+    let apart := (placesApart l r).filter fun (a, b) => !a.hasLooseBVars && !b.hasLooseBVars
+    let some i := apart.findSome? (inner ·.1) <|> apart.findSome? (inner ·.2) <|> inner (← mkEq l r) | do
       if ← isWord l then
         if let some h ← sameNumber? (← settledConditions) l r then g.assign h; return
       closeOrFail g
