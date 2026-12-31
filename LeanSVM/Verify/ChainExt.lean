@@ -319,32 +319,6 @@ def CpiPolicy (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
           ¬ inSpan (info.infoPtr + 16) 8 x) →
         mem' x = mem x))
 
-/-- Generic Single-Writable-Callee CPI Isolation (Derived Directly from `CpiPolicy`!):
-    For any CPI invocation under `CpiPolicy progId h` targeting a non-SPL, non-System,
-    non-self callee where only `info0` is writable across all CPI metas (`cpiMetaAllowsWrite`),
-    every byte outside `info0`'s own `[lamports, dataLen, data + realloc)` region and
-    `info0.infoPtr + 16 .. +24` is unconditionally preserved (`mem' x = mem x`). -/
-theorem cpiPolicy_single_writable_isolation {progId : Pubkey} {h : VerifyCpiHandler}
-    (hp : CpiPolicy progId h)
-    {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {info0 : CpiAccountInfo}
-    (hNotSpl : ¬ isSplTokenV1Inv mem inv)
-    (hNotSys : ¬ isSystemProgInv mem inv)
-    (hNotSelf : ¬ isProgInv progId mem inv)
-    (hOnlyWrt : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info = info0)
-    (hOk : h mem inv = (0, mem')) :
-    ∀ x : UInt64,
-      ¬ inSpanNat info0.dataPtr (info0.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) x →
-      ¬ inSpan info0.lamportsPtr 8 x →
-      ¬ inSpan (info0.lamportsPtr + 8) 8 x →
-      ¬ inSpan (info0.infoPtr + 16) 8 x →
-      mem' x = mem x := by
-  intro x hND hNL hNDL hNI
-  have hMain := (hp.2 mem mem' inv hNotSpl hNotSys hNotSelf hOk).1
-  exact hMain x
-    (fun info hIn hW _ => by rw [hOnlyWrt info hIn hW]; exact hND)
-    (fun info hIn hW => by rw [hOnlyWrt info hIn hW]; exact hNL)
-    (fun info hIn hW _ => by rw [hOnlyWrt info hIn hW]; exact ⟨hNI, hNDL⟩)
-
 /-- Concrete 0-Hypothesis Succeeding External CPI Handler (`mkSingleWritableWriterCpi`):
     Delegates SPL Token v1 & System Program calls to `defaultCpiHandler`, and for any external
     callee whose first info `info0` is writable and owned by the callee (`memEq32 ownerPtr progKeyPtr`),
