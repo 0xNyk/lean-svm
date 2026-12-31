@@ -1,4 +1,4 @@
-import LeanSVM.Verify.World
+import LeanSVM.Verify.TokenRule
 
 /-!
 # Words for what happened to a token account (`lean-svm#206`)
@@ -59,14 +59,20 @@ structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt
   /-- If the source is not wrapped SOL, the destination's lamports stay, whatever it is marked as. -/
   unwrapped : (c.acctOrEmpty src).splIsNative = 0 → (c'.acctOrEmpty dst).lamports = (c.acctOrEmpty dst).lamports
 
+/-- Anyone can burn tokens whose owner is the incinerator or the System program. The token program asks for no
+signature and no permission. -/
+def FreeToBurn (a : ChainAcct) : Prop := a.splOwner = systemProgId ∨ a.splOwner = incineratorId
+
 /-- What a burn of `amount` tokens of `mint` from `src`, signed by `auth`, did from `c` to `c'`. -/
 structure Burned (c c' : Chain) (mint src auth : Pubkey) (amount : UInt64) : Prop where
   source : IsTokenAccount c mint src
   mintAccount : (c.acctOrEmpty mint).owner = splTokenProgId ∧ (c.acctOrEmpty mint).data.size = 82
-  /-- `auth` owned the source, or was its delegate with an allowance that covered the amount. -/
+  /-- `auth` owned the source, or was its delegate with an allowance that covered the amount. Or `FreeToBurn`:
+  anyone can burn tokens whose owner is the incinerator or the System program. -/
   allowed : (c.acctOrEmpty src).splOwner = auth ∨
     ((c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegateKey = auth ∧
-      amount.toNat ≤ (c.acctOrEmpty src).splAllowance.toNat)
+      amount.toNat ≤ (c.acctOrEmpty src).splAllowance.toNat) ∨
+    FreeToBurn (c.acctOrEmpty src)
   left : (c'.acctOrEmpty src).splAmount.toNat + amount.toNat = (c.acctOrEmpty src).splAmount.toNat
   supply : (c'.acctOrEmpty mint).splSupply.toNat + amount.toNat = (c.acctOrEmpty mint).splSupply.toNat
   /-- The balance, and the allowance of a delegate. -/

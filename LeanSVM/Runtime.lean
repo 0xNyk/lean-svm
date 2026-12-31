@@ -97,6 +97,14 @@ def memIsZero32 (mem : UInt64 → UInt8) (ptr : UInt64) : Bool :=
   (memReadU64 mem ptr ||| memReadU64 mem (ptr + 8) |||
    memReadU64 mem (ptr + 16) ||| memReadU64 mem (ptr + 24)) == 0
 
+/-- Anyone can burn tokens whose owner is the incinerator or the System program. The token program asks for no
+signature and no permission. `owner` points at the token account's owner; the words are those of
+`1nc1nerator11111111111111111111111111111111`. -/
+def splBurnsFree (mem : UInt64 → UInt8) (owner : UInt64) : Bool :=
+  memIsZero32 mem owner ||
+    (memReadU64 mem owner == 0x6011348d72903300 && memReadU64 mem (owner + 8) == 0xdb00ffbf11c9bd79 &&
+      memReadU64 mem (owner + 16) == 0xa69cf7cccd2e4dd4 && memReadU64 mem (owner + 24) == 0xe13800e1)
+
 /-- Returns `true` iff the 32-byte pubkeys at `a` and `b` are byte-for-byte identical. -/
 def memEq32 (mem : UInt64 → UInt8) (a b : UInt64) : Bool :=
   memReadU64 mem a == memReadU64 mem b &&
@@ -1484,9 +1492,12 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
         else match resolved with
           | src :: mint :: auth :: _ =>
             let amt := memReadU64 mem (inv.dataPtr + 1)
+            -- Anyone can burn tokens whose owner is the incinerator or the System program. The token program asks for
+            -- no signature and no permission.
+            let burnsFree := splBurnsFree mem (src.dataPtr + 32)
             if !cpiCalleeIsWritable mem inv 0 src ||
                !cpiCalleeIsWritable mem inv 1 mint ||
-               !cpiCalleeIsSigner mem inv 2 auth ||
+               (!burnsFree && !cpiCalleeIsSigner mem inv 2 auth) ||
                !memEq32 mem src.ownerPtr inv.progKeyPtr ||
                !memEq32 mem mint.ownerPtr inv.progKeyPtr ||
                !validTokSize src.dataLen ||
@@ -1499,9 +1510,10 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
               let isOwner := memEq32 mem (src.dataPtr + 32) auth.keyPtr
               let delOpt := memReadU32 mem (src.dataPtr + 72)
               let delAmt := memReadU64 mem (src.dataPtr + 121)
-              let isDelegate := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
-              if !(if delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
-                decide (delAmt ≥ amt) else isOwner) then (1, mem)
+              let isDelegate := !burnsFree &&
+                (delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt)
+              if !(burnsFree || (if delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+                decide (delAmt ≥ amt) else isOwner)) then (1, mem)
               else
                 let srcAmt := memReadU64 mem (src.dataPtr + 64)
                 let sup := memReadU64 mem (mint.dataPtr + 36)

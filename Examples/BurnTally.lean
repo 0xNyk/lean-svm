@@ -15,6 +15,9 @@ A `Tally` counts how many tokens of one mint were burned through this program. `
 then asks SPL Token to burn it. The owner of the tokens signs, and SPL Token checks that signature, the balance and the
 two token accounts. If it refuses, the whole instruction fails, and nothing is counted.
 
+Anyone can burn tokens whose owner is the incinerator or the System program. The token program asks for no signature
+and no permission. So the program itself refuses such a source: what it counts was burned by somebody who may.
+
 `burnsWhatItCounts` and `allowedBurnsSucceed` prove the two promises.
 -/
 set_option autoImplicit false
@@ -41,10 +44,18 @@ def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
 /-- The instruction's data is the opcode and the amount. -/
 @[inline] def burnAndCount (_now : UInt64) : Handler 1 (Fin Burn.count) 9 (UInt64 × UInt64) UInt64 where
   targets := fun _ => Burn.tally
-  specs := [(Burn.tally, Tally.account { writable := true })]
+  specs := [(Burn.tally, Tally.account { writable := true }), (Burn.source, { minSize := 64 })]
   errAlias := Err.invalidAccountData
   read := do
     check (← same (Tally.q.mint Burn.tally) (.account Burn.mint)) Err.invalidAccountData
+    -- the source's owner, four words: not the System program, and not the incinerator
+    let a ← word Burn.source 32
+    let b ← word Burn.source 40
+    let c ← word Burn.source 48
+    let d ← word Burn.source 56
+    check ((a ||| b ||| c ||| d) != 0) Err.illegalOwner
+    check ((a ^^^ 0x6011348d72903300 ||| b ^^^ 0xdb00ffbf11c9bd79 ||| c ^^^ 0xa69cf7cccd2e4dd4 |||
+      d ^^^ 0xe13800e1) != 0) Err.illegalOwner
     let amount ← arg 1
     let burned ← Tally.q.burned Burn.tally
     Query.pure (amount, burned)
@@ -78,10 +89,12 @@ def Call.amount (d : Call) : UInt64 := byteArrayReadU64 d.ix 1
 def Allowed (d : Call) : Prop :=
   d.metas.length = Burn.count ∧ d.Distinct ∧ 9 ≤ d.ix.size ∧ d.tally.writable ∧
   IsRecord d.tally.old d.pid Tally.size Tally.marker ∧ d.tally.before.mint = d.mint.key ∧
+  ¬ FreeToBurn (d.c.acctOrEmpty d.source.key) ∧
   d.tally.before.burned.toNat + d.amount.toNat < 2 ^ 64
 
 /-- **A call that succeeds was allowed, burned the amount, and counted it.** The tokens are gone from the source and
-from the supply of the mint, and `Burned` says that the owner could spend them. Nothing else changes.
+from the supply of the mint. `Burned` says that the owner could spend them: the source is not `FreeToBurn`, as
+`Allowed` says. Nothing else changes.
 
 `d.committed` is the chain right after the instruction, `after` the one after Solana removed empty accounts. -/
 def BurnsWhatItCounts : Prop := ∀ d : Call, d.ok →
@@ -117,32 +130,64 @@ theorem burn_safe (now : UInt64) : (burnAndCount now).toUpdateN.Safe := by
 
 theorem burn_bounded (now : UInt64) : (burnAndCount now).toUpdateN.Bounded := by
   refine (burnAndCount now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ sats _ => ?_)
-  · obtain rfl := List.mem_singleton.mp hp
-    exact Tally.account_wellFormed _
+  · rcases List.mem_cons.mp hp with rfl | hp
+    · exact Tally.account_wellFormed _
+    · obtain rfl := List.mem_singleton.mp hp
+      decide
   have long := (Tally.account_sat (sats _ (List.Mem.head _))).2.1
-  exact ⟨⟨Tally.fits_q.mint long, trivial⟩, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ =>
-    ⟨Tally.fits_q.burned long, fun _ _ => trivial⟩⟩⟩⟩
+  have source := sats _ (List.Mem.tail _ (List.Mem.head _))
+  have owner (o : UInt64) (inside : o.toNat + 8 ≤ 64) : Query.Fits x Burn.source o 8 := source.fits (by decide) inside
+  exact ⟨⟨Tally.fits_q.mint long, trivial⟩, fun _ _ => ⟨trivial, fun _ _ => ⟨owner 32 (by decide), fun _ _ =>
+    ⟨owner 40 (by decide), fun _ _ => ⟨owner 48 (by decide), fun _ _ => ⟨owner 56 (by decide), fun _ _ =>
+    ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun _ _ =>
+    ⟨Tally.fits_q.burned long, fun _ _ => trivial⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩
+
+/-- The two checks of the handler on the owner's words say that the source is not `FreeToBurn`. -/
+theorem owner_words (a : ChainAcct) :
+    ((byteArrayReadU64 a.data 32 ||| byteArrayReadU64 a.data 40 ||| byteArrayReadU64 a.data 48 |||
+        byteArrayReadU64 a.data 56) != 0) = true ∧
+      ((byteArrayReadU64 a.data 32 ^^^ 0x6011348d72903300 ||| byteArrayReadU64 a.data 40 ^^^ 0xdb00ffbf11c9bd79 |||
+        byteArrayReadU64 a.data 48 ^^^ 0xa69cf7cccd2e4dd4 ||| byteArrayReadU64 a.data 56 ^^^ 0xe13800e1) != 0) = true ↔
+    ¬ FreeToBurn a := by
+  unfold FreeToBurn ChainAcct.splOwner byteArrayReadPubkey systemProgId Pubkey.zero incineratorId
+  simp only [bne_iff_ne, ne_eq, UInt64.or_eq_zero_iff, UInt64.xor_eq_zero_iff, Pubkey.mk.injEq, not_or, and_assoc,
+    Nat.reduceAdd]
 
 /-- What the instruction reads. -/
 theorem read_iff (d : Call) (now : UInt64) (v : UInt64 × UInt64) : (burnAndCount now).read.eval d.inputs = .ok v ↔
-    d.tally.before.mint = d.mint.key ∧ (d.amount, d.tally.before.burned) = v := by
-  have run : (burnAndCount now).read.eval d.inputs = if d.tally.before.mint = d.mint.key then
-      .ok (d.amount, d.tally.before.burned) else .error Err.invalidAccountData := by
-    by_cases right : d.tally.before.mint = d.mint.key
-    · have passes : (same (l := 9) (Tally.q.mint Burn.tally) (Key.account Burn.mint)).eval d.inputs = .ok true :=
-        congrArg Except.ok (decide_eq_true right)
-      rw [ite_eq_left right]
-      simp only [burnAndCount, Bind.bind, Query.bind, passes, Except.bind]
-      rfl
-    · have fails : (same (l := 9) (Tally.q.mint Burn.tally) (Key.account Burn.mint)).eval d.inputs = .ok false :=
-        congrArg Except.ok (decide_eq_false right)
-      rw [ite_eq_right right]
+    d.tally.before.mint = d.mint.key ∧ ¬ FreeToBurn (d.c.acctOrEmpty d.source.key) ∧
+      (d.amount, d.tally.before.burned) = v := by
+  have words (o : UInt64) : (word (l := 9) Burn.source o).eval d.inputs =
+      .ok (byteArrayReadU64 (d.c.acctOrEmpty d.source.key).data o.toNat) := rfl
+  by_cases right : d.tally.before.mint = d.mint.key
+  rotate_left
+  · have fails : (same (l := 9) (Tally.q.mint Burn.tally) (Key.account Burn.mint)).eval d.inputs = .ok false :=
+      congrArg Except.ok (decide_eq_false right)
+    have run : (burnAndCount now).read.eval d.inputs = .error Err.invalidAccountData := by
       simp only [burnAndCount, Bind.bind, Query.bind, fails, Except.bind]
       rfl
-  rw [run]
-  split
-  · next right => exact ⟨fun e => ⟨right, Except.ok.inj e⟩, fun e => congrArg _ e.2⟩
-  · next other => exact ⟨nofun, fun e => absurd e.1 other⟩
+    rw [run]
+    exact ⟨nofun, fun e => absurd e.1 right⟩
+  have passes : (same (l := 9) (Tally.q.mint Burn.tally) (Key.account Burn.mint)).eval d.inputs = .ok true :=
+    congrArg Except.ok (decide_eq_true right)
+  have checked (b : Bool) (err : UInt64) : (check (ι := Fin Burn.count) (l := 9) b err).eval d.inputs =
+      if b then .ok () else .error err := rfl
+  have amount : (arg (ι := Fin Burn.count) (l := 9) 1).eval d.inputs = .ok d.amount := rfl
+  have burned : (Tally.q.burned (l := 9) Burn.tally).eval d.inputs = .ok d.tally.before.burned := rfl
+  have pure_ : ∀ w : UInt64 × UInt64, (Query.pure (ι := Fin Burn.count) (l := 9) w).eval d.inputs = .ok w :=
+    fun _ => rfl
+  have free := owner_words (d.c.acctOrEmpty d.source.key)
+  simp only [burnAndCount, Bind.bind, Query.bind, passes, words, checked, amount, burned, pure_, Except.bind,
+    ↓reduceIte]
+  generalize d.c.acctOrEmpty d.source.key = a at free ⊢
+  simp only [show (32 : UInt64).toNat = 32 from rfl, show (40 : UInt64).toNat = 40 from rfl,
+    show (48 : UInt64).toNat = 48 from rfl, show (56 : UInt64).toNat = 56 from rfl]
+  generalize (byteArrayReadU64 a.data 32 ||| byteArrayReadU64 a.data 40 ||| byteArrayReadU64 a.data 48 |||
+    byteArrayReadU64 a.data 56 != 0) = first at free ⊢
+  generalize (byteArrayReadU64 a.data 32 ^^^ 0x6011348d72903300 ||| byteArrayReadU64 a.data 40 ^^^ 0xdb00ffbf11c9bd79 |||
+    byteArrayReadU64 a.data 48 ^^^ 0xa69cf7cccd2e4dd4 ||| byteArrayReadU64 a.data 56 ^^^ 0xe13800e1 != 0) = second
+    at free ⊢
+  cases first <;> cases second <;> simp_all
 
 theorem tally_iff (d : Call) : (Tally.account { writable := true }).Sat d.inputs Burn.tally ↔
     (true = true → d.tally.writable) ∧ (false = true → d.tally.signed) ∧
@@ -150,11 +195,18 @@ theorem tally_iff (d : Call) : (Tally.account { writable := true }).Sat d.inputs
   d.sat_record Burn.tally (Tally.account { writable := true }) (size := Tally.size) (marker := Tally.marker)
     rfl rfl rfl rfl (by decide)
 
+theorem source_sat (d : Call) (size : (d.c.acctOrEmpty d.source.key).data.size = 165) :
+    ({ minSize := 64 } : AccountSpec (Fin Burn.count)).Sat d.inputs Burn.source := by
+  refine ⟨nofun, nofun, trivial, fun _ => ?_, nofun, nofun, nofun, nofun⟩
+  change (64 : UInt64) ≤ UInt64.ofNat (d.c.acctOrEmpty d.source.key).data.size
+  rw [size]
+  decide
+
 theorem allowedBurnsSucceed : AllowedBurnsSucceed := by
-  intro d ⟨count, distinct, long, writable, isRecord, right, room⟩ token signed sourceWritable sourceData mintWritable
+  intro d ⟨count, distinct, long, writable, isRecord, right, own, room⟩ token signed sourceWritable sourceData mintWritable
     mintData ready
   have apart (i j : Fin Burn.count) (ne : i ≠ j) : d.key i ≠ d.key j := d.apart_of_distinct count distinct ne
-  have reads := (read_iff d d.c.slot _).mpr ⟨right, rfl⟩
+  have reads := (read_iff d d.c.slot _).mpr ⟨right, own, rfl⟩
   have computes : ((burnAndCount d.c.slot).compute (d.amount, d.tally.before.burned) d.c.slot).eval =
       .ok (d.tally.before.burned + d.amount) :=
     (checkedAdd_eval_ok_iff ..).mpr ⟨room, rfl, by rw [UInt64.toNat_add, Nat.mod_eq_of_lt room]⟩
@@ -169,9 +221,11 @@ theorem allowedBurnsSucceed : AllowedBurnsSucceed := by
     (bad := Err.invalidInstructionData) rfl (List.Mem.head _) (burn_safe _) (burn_bounded _) burn_sized
     (fun _ _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ listed => nomatch listed) long
     ⟨count, distinct, fun p listed => ?_, _, _, reads, computes⟩ (fun v new read _ _ => ?_)
-  · obtain rfl := List.mem_singleton.mp listed
-    exact (tally_iff d).mpr ⟨fun _ => writable, nofun, isRecord⟩
-  obtain rfl := ((read_iff d d.c.slot v).mp read).2
+  · rcases List.mem_cons.mp listed with rfl | listed
+    · exact (tally_iff d).mpr ⟨fun _ => writable, nofun, isRecord⟩
+    obtain rfl := List.mem_singleton.mp listed
+    exact source_sat d ready.source.2.1
+  obtain rfl := ((read_iff d d.c.slot v).mp read).2.2
   refine ⟨⟨token, three, ?_, ?_⟩, fun c₁ wrote => ?_⟩
   · intro e listed wants
     change e ∈ [(Burn.source, true, false), (Burn.mint, true, false), (Burn.owner, false, true)] at listed
@@ -207,7 +261,7 @@ theorem burnsWhatItCounts : BurnsWhatItCounts := by
     (when_ := fun _ _ _ => true) (rows := rows) (bad := Err.invalidInstructionData) rfl (List.Mem.head _)
     (burn_safe _) (burn_bounded _) burn_sized (fun _ _ _ _ => rfl) ok
   obtain ⟨-, wrote, program⟩ := made v new read computed
-  obtain ⟨right, rfl⟩ := (read_iff d _ v).mp read
+  obtain ⟨right, own, rfl⟩ := (read_iff d _ v).mp read
   obtain ⟨room, rfl, -⟩ := (checkedAdd_eval_ok_iff ..).mp computed
   have record := (tally_iff d).mp (sats _ (List.Mem.head _))
   have apart (i j : Fin Burn.count) (ne : i ≠ j) : d.key i ≠ d.key j := d.apart_of_distinct count distinct ne
@@ -254,7 +308,7 @@ theorem burnsWhatItCounts : BurnsWhatItCounts := by
   have data : d.tally.new.data = DslLifecycle.applyWordsBytes d.tally.old.data (Tally.set puts).words := by
     rw [tallyNew]
     exact DslLifecycle.contract_words_apply_data ..
-  refine ⟨⟨count, distinct, ?_, record.1 rfl, record.2.2, right, room⟩,
+  refine ⟨⟨count, distinct, ?_, record.1 rfl, record.2.2, right, own, room⟩,
     ⟨account, mintAccount, allowed, left, supply, sourceBytes, sourceKept, byOwner, mintBytes, lamports⟩, only, ?_,
     d.onlyChanges wrote (fun p listed => ?_) (fun k listed => List.mem_cons_of_mem _ listed)⟩
   · exact d.entry_long burnAndCount (rows := rows) (bad := Err.invalidInstructionData) rfl (List.Mem.head _)
@@ -318,11 +372,13 @@ theorem forty_succeeds : forty.ok := by
       metaIsWritable forty.metas mintKey = true
     decide +kernel
   have signed : forty.owner.signed := List.mem_singleton.mpr rfl
-  refine allowedBurnsSucceed forty ⟨rfl, ?_, by decide, writable.1, ?_, by decide +kernel, by decide +kernel⟩
+  refine allowedBurnsSucceed forty ⟨rfl, ?_, by decide, writable.1, ?_, by decide +kernel, ?_, by decide +kernel⟩
     rfl signed writable.2.1 rfl writable.2.2 rfl ?_
   · unfold Attempt.Distinct
     decide
   · unfold IsRecord
+    decide +kernel
+  · unfold FreeToBurn
     decide +kernel
   · refine ⟨?_, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel⟩

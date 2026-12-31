@@ -1289,6 +1289,7 @@ theorem burn_matching_delegate_effect
     (hResolved : resolveDefaultCpiInfos mem inv = some (src :: mint :: auth :: rest))
     (matchingOwner : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∧
       DelegateSpend mem src auth (memReadU64 mem (inv.dataPtr + 1)))
+    (notFree : splBurnsFree mem (src.dataPtr + 32) = false)
     (hSrc : (src.dataPtr + 64).toNat + 65 ≤ 2 ^ 64)
     (hMint : (mint.dataPtr + 36).toNat + 8 ≤ 2 ^ 64)
     (disjoint : spansDisjoint (mint.dataPtr + 36) 8 (src.dataPtr + 64) 65)
@@ -1320,8 +1321,8 @@ theorem burn_matching_delegate_effect
     show ((8 : UInt8) == 7) = false by decide, show ((8 : UInt8) == 8) = true by decide] at hOk
   split at hOk
   · cases hOk
-  simp only [tag, key, allowance, beq_self_eq_true, Bool.and_self, decide_true,
-    Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
+  simp only [notFree, tag, key, allowance, beq_self_eq_true, Bool.and_self, decide_true, Bool.false_or,
+    Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
   split at hOk
   · cases hOk
   have result : mem' = memWriteU64
@@ -1330,7 +1331,7 @@ theorem burn_matching_delegate_effect
         (memReadU64 mem (src.dataPtr + 64) - memReadU64 mem (inv.dataPtr + 1)))
       (mint.dataPtr + 36)
       (memReadU64 mem (mint.dataPtr + 36) - memReadU64 mem (inv.dataPtr + 1)) := by
-    simpa [splDelegateMem, tag, key, allowance] using (Prod.mk.inj hOk).2.symm
+    simpa [splDelegateMem, notFree, tag, key, allowance] using (Prod.mk.inj hOk).2.symm
   obtain ⟨_, o121⟩ := srcData_offsets hSrc
   have h8 : (8 : UInt64).toNat = 8 := rfl
   have h65 : (65 : UInt64).toNat = 65 := rfl

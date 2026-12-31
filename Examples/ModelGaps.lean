@@ -484,6 +484,27 @@ def setAuthorityTrailing (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 2 0 0
   SolanaM.require (rc == 0) rc
 
+/-! ### #276: anyone can burn tokens of the incinerator or the System program -/
+
+/-- Has SPL Token burn one token. Nobody signs. Accounts: the token account, its mint, any other account, SPL Token. -/
+def burnUnsigned (input : Ptr) : SolanaM Unit := do
+  let (source, mint, other, token, _, _) ← Input.parse4 input
+  let buf ← stackAlloc 272
+  let metas := buf + 40
+  let infos := buf + 88
+  let data := buf + 256
+  storeU64 data 0 0x0108
+  storeU8 data 8 0
+  CPI.writeMeta metas source 1 0
+  CPI.writeMeta (metas + 16) mint 1 0
+  CPI.writeMeta (metas + 32) other 0 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) mint
+  CPI.writeAccountInfo (infos + 112) other
+  CPI.writeInstruction buf (AccountView.keyPtr token) metas 3 data 9
+  let rc ← sysInvokeSignedC buf infos 3 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -660,6 +681,21 @@ private def authorityTx : HarnessTx :=
         { key := splTokenProgId, executable := true } ] }
 
 #guard authorityTx.succeeds setAuthorityTrailing
+
+private def burnTx (owner : Pubkey) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := splTokenProgId, lamports := 1000000000,
+          data := bytesOfList (tokenData (testPubkey 2) owner 5), isWritable := true },
+        { key := testPubkey 2, owner := splTokenProgId, lamports := 1000000000,
+          data := bytesOfList (List.replicate 36 0 ++ u64LeBytes 5 ++ [0, 1] ++ List.replicate 36 0),
+          isWritable := true },
+        { key := testPubkey 3 },
+        { key := splTokenProgId, executable := true } ] }
+
+#guard (burnTx systemProgId).succeeds burnUnsigned
+#guard (burnTx incineratorId).succeeds burnUnsigned
+#guard !(burnTx (testPubkey 3)).succeeds burnUnsigned
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall

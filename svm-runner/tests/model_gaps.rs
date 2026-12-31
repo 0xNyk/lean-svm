@@ -594,3 +594,37 @@ fn spl_token_takes_extra_bytes_behind_set_authority() {
     let tx = Transaction::new(&[&payer, &owner], message, svm.latest_blockhash());
     assert_eq!(svm.send_transaction(tx).map(|_| ()).map_err(|e| e.err), Ok(()));
 }
+
+#[test]
+fn anyone_burns_tokens_of_the_incinerator_and_the_system_program() {
+    let program = Address::new_from_array(PROGRAM);
+    let account = Address::new_from_array([1; 32]);
+    let mint = Address::new_from_array([2; 32]);
+    let other = Address::new_from_array([3; 32]);
+    let incinerator = Address::from_str_const("1nc1nerator11111111111111111111111111111111");
+    let system = Address::new_from_array([0; 32]);
+    let elf = compile("burnUnsigned");
+    let run = |owner: Address| {
+        let (mut svm, payer) = svm();
+        svm.add_program(program, &elf).unwrap();
+        let mut mint_data = vec![0u8; 82];
+        mint_data[36..44].copy_from_slice(&5u64.to_le_bytes());
+        mint_data[45] = 1;
+        put(&mut svm, account, TOKEN, 1_000_000_000, token_data(mint, owner, 5));
+        put(&mut svm, mint, TOKEN, 1_000_000_000, mint_data);
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![
+                AccountMeta::new(account, false),
+                AccountMeta::new(mint, false),
+                AccountMeta::new_readonly(other, false),
+                AccountMeta::new_readonly(TOKEN, false),
+            ],
+        };
+        send(&mut svm, &payer, ix).map(|_| ())
+    };
+    assert_eq!(run(system), Ok(()));
+    assert_eq!(run(incinerator), Ok(()));
+    assert!(run(other).is_err());
+}

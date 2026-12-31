@@ -84,7 +84,8 @@ theorem burn_handler_succeeds {src mint : CpiAccountInfo}
   unfold defaultCpiHandler
   simp only [sys, tok, len1, len9, op, resolved, srcWritable, mintWritable, signed, srcOwned, mintOwned, srcSize,
     mintSize, mintInit, srcInit, nonNative, srcMint, owner, noDelegate, covered, covered', Bool.not_true,
-    Bool.or_self, Bool.false_eq_true, Bool.false_and, bne_self_eq_false, beq_self_eq_true, decide_false, ↓reduceIte,
+    Bool.or_self, Bool.false_eq_true, Bool.false_and, Bool.and_false, Bool.or_true, bne_self_eq_false,
+    beq_self_eq_true, decide_false, ↓reduceIte,
     show ((8 : UInt8) == 3) = false by decide, show ((8 : UInt8) == 12) = false by decide,
     show ((8 : UInt8) == 7) = false by decide]
 

@@ -422,11 +422,15 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
             have hDAm := eqU64 hm (vsh 121 8 hSD)
             have hSA := eqU64 hm (vsh 64 8 hSD)
             have hSup := eqU64 hm (vsh 36 8 hMD)
-            refine ite_err (by simp only [hW0', hW1', hS2, eq32 hm hSO hP, eq32 hm hMO hP, eqAt 45 hm hMD,
+            have hOwnW := vsh 32 32 hSD
+            have hFree : splBurnsFree m₁ (src.dataPtr + 32) = splBurnsFree m₂ (src.dataPtr + 32) := by
+              simp only [splBurnsFree, eqZ32 hm hOwnW, eqU64 hm (vsh0 8 hOwnW), eqU64 hm (vsh 8 8 hOwnW),
+                eqU64 hm (vsh 16 8 hOwnW), eqU64 hm (vsh 24 8 hOwnW)]
+            refine ite_err (by simp only [hFree, hW0', hW1', hS2, eq32 hm hSO hP, eq32 hm hMO hP, eqAt 45 hm hMD,
               eqAt 108 hm hSD, eqU32 hm (vsh 109 4 hSD), eq32 hm (vsh0 32 hSD) hMK]) hm fun _ => ?_
-            refine ite_err (by simp only [hAmt, eq32 hm (vsh 32 32 hSD) hAK, hDOp, hDKy, hDAm]) hm fun _ => ?_
+            refine ite_err (by simp only [hFree, hAmt, eq32 hm (vsh 32 32 hSD) hAK, hDOp, hDKy, hDAm]) hm fun _ => ?_
             refine ite_err (by simp only [hAmt, hSA, hSup]) hm fun _ => ?_
-            rw [← hAmt, ← hDOp, ← hDKy, ← hDAm, ← hSA, ← hSup]
+            rw [← hFree, ← hAmt, ← hDOp, ← hDKy, ← hDAm, ← hSA, ← hSup]
             refine ⟨rfl, wrU64 _ _ (wrU64 _ _ ?_)⟩
             split
             · split

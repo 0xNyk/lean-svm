@@ -181,14 +181,31 @@ private theorem geometry {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Cha
   unfold spansDisjoint
   omega
 
-/-- What an accepted call passed, at the level of the memory, and what it wrote. -/
+/-- The model's test of the owner's bytes is `FreeToBurn`. -/
+private theorem free_iff {mem : UInt64 → UInt8} {info : CpiAccountInfo} {a : ChainAcct}
+    (shown : Words mem info a) : splBurnsFree mem (info.dataPtr + 32) = true ↔ FreeToBurn a := by
+  unfold FreeToBurn
+  rw [← shown.owner]
+  unfold splBurnsFree memIsZero32 memReadPubkey systemProgId Pubkey.zero incineratorId
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, Pubkey.mk.injEq, UInt64.or_eq_zero_iff, and_assoc]
+
+/-- What an accepted call passed, at the level of the memory, and what it wrote. Of a source that is `FreeToBurn` the
+allowance stays. -/
 theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
     {amount : UInt64} {s m a : CpiAccountInfo} {rest : List UInt8} (h : Shown mem inv c src mint auth amount s m a)
     (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
-    BurnReady c src mint auth amount ∧
-      mem' = memWriteU64 (memWriteU64 (splDelegateMem mem s a amount) (s.dataPtr + 64)
-        (memReadU64 mem (s.dataPtr + 64) - amount)) (m.dataPtr + 36) (memReadU64 mem (m.dataPtr + 36) - amount) := by
+    (IsTokenAccount c mint src ∧
+      ((c.acctOrEmpty mint).owner = splTokenProgId ∧ (c.acctOrEmpty mint).data.size = 82) ∧
+      (byteArrayRead (c.acctOrEmpty mint).data 45 = 1 ∧ byteArrayRead (c.acctOrEmpty src).data 108 = 1) ∧
+      (c.acctOrEmpty src).splIsNative = 0 ∧
+      (FreeToBurn (c.acctOrEmpty src) ∨
+        if (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth then
+          amount ≤ (c.acctOrEmpty src).splDelegatedAmount else (c.acctOrEmpty src).splOwner = auth) ∧
+      amount ≤ (c.acctOrEmpty src).splAmount ∧ amount ≤ (c.acctOrEmpty mint).splSupply) ∧
+      mem' = memWriteU64 (memWriteU64 (if splBurnsFree mem (s.dataPtr + 32) then mem else splDelegateMem mem s a amount)
+        (s.dataPtr + 64) (memReadU64 mem (s.dataPtr + 64) - amount)) (m.dataPtr + 36)
+        (memReadU64 mem (m.dataPtr + 36) - amount) := by
   have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr h.length
   obtain ⟨notSystem, isToken⟩ := isSplTokenV1Inv_flags h.token
   have one : ¬ inv.dataLen < 1 := fun less => by
@@ -212,14 +229,16 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     show ((8 : UInt8) == 3) = false by decide, show ((8 : UInt8) == 12) = false by decide,
     show ((8 : UInt8) == 7) = false by decide, show ((8 : UInt8) == 8) = true by decide] at accepted
   by_cases invalid : (!cpiCalleeIsWritable mem inv 0 s || !cpiCalleeIsWritable mem inv 1 m ||
-      !cpiCalleeIsSigner mem inv 2 r || !memEq32 mem s.ownerPtr inv.progKeyPtr ||
+      (!splBurnsFree mem (s.dataPtr + 32) && !cpiCalleeIsSigner mem inv 2 r) ||
+      !memEq32 mem s.ownerPtr inv.progKeyPtr ||
       !memEq32 mem m.ownerPtr inv.progKeyPtr || !(s.dataLen == 165) || !(m.dataLen == 82) ||
       mem (m.dataPtr + 45) != 1 || mem (s.dataPtr + 108) != 1 || memReadU32 mem (s.dataPtr + 109) != 0 ||
       !memEq32 mem s.dataPtr m.keyPtr) = true
   · simp only [invalid, ↓reduceIte] at accepted
     exact absurd (Prod.mk.inj accepted).1 (show (1 : UInt64) ≠ 0 by decide)
   simp only [invalid, Bool.false_eq_true, ↓reduceIte] at accepted
-  by_cases refused : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
+  by_cases refused : (!(splBurnsFree mem (s.dataPtr + 32) ||
+      if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
       decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) r.keyPtr)) = true
   · simp only [refused, ↓reduceIte] at accepted
     exact absurd (Prod.mk.inj accepted).1 (show (1 : UInt64) ≠ 0 by decide)
@@ -252,10 +271,12 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     rfl
   have srcWords := words h.srcAt srcSize
   obtain ⟨w45, w36⟩ := mint_words h.mintAt mintSize
-  have allowed : if (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth then
+  have allowed : FreeToBurn (c.acctOrEmpty src) ∨
+      if (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth then
       amount ≤ (c.acctOrEmpty src).splDelegatedAmount else (c.acctOrEmpty src).splOwner = auth := by
     have granted := Bool.eq_false_iff.mpr refused
-    rw [Bool.not_eq_false'] at granted
+    rw [Bool.not_eq_false', Bool.or_eq_true] at granted
+    refine granted.imp (free_iff srcWords).mp fun granted => ?_
     rw [pubkey_eq srcWords.delegate keyR, pubkey_eq srcWords.owner keyR, srcWords.delegateOpt,
       srcWords.allowance] at granted
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
@@ -272,17 +293,26 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
   have supplied : amount ≤ (c.acctOrEmpty mint).splSupply :=
     w36 ▸ UInt64.not_lt.mp (of_decide_eq_false over.2)
   refine ⟨⟨⟨srcOwned, srcSize, ?_⟩, ⟨mintOwned, mintSize⟩, ⟨w45 ▸ mintInit, srcWords.state ▸ srcInit⟩,
-    srcWords.native ▸ unwrapped, allowed, enough, supplied⟩, delegateSame ▸ (Prod.mk.inj accepted).2.symm⟩
-  exact srcWords.mint.symm.trans (((memEq32_iff_memReadPubkey ..).mp sameMint).trans h.mintAt.key)
+    srcWords.native ▸ unwrapped, allowed, enough, supplied⟩, ?_⟩
+  · exact srcWords.mint.symm.trans (((memEq32_iff_memReadPubkey ..).mp sameMint).trans h.mintAt.key)
+  have wrote := (Prod.mk.inj accepted).2.symm
+  cases free : splBurnsFree mem (s.dataPtr + 32) <;>
+    simp only [free, Bool.not_false, Bool.not_true, Bool.true_and, Bool.false_and, Bool.false_eq_true,
+      ↓reduceIte] at wrote ⊢
+  · exact delegateSame ▸ wrote
+  · exact wrote
 
-/-- If the token program accepts, the accounts were as it asks. -/
+/-- If the token program accepts, the accounts were as it asks. A source that is `FreeToBurn` asks no owner. -/
 theorem ready_of_accepted_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     {src mint auth : Pubkey} {amount : UInt64} {rest : List UInt8}
     (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
-    (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
+    (differ : src ≠ mint) (other : mint ≠ auth) (own : ¬ FreeToBurn (c.acctOrEmpty src))
+    (accepted : defaultCpiHandler mem inv = (0, mem')) :
     BurnReady c src mint auth amount := by
   obtain ⟨s, m, a, h⟩ := shown_trailing at_
-  exact (inverted h at_ differ other accepted).1
+  obtain ⟨source, mintAccount, initialized, native, allowed, balance, supply⟩ :=
+    (inverted h at_ differ other accepted).1
+  exact ⟨source, mintAccount, initialized, native, allowed.resolve_left own, balance, supply⟩
 
 /-- With the accounts ready and the privileges of the instruction, the token program accepts. -/
 theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
@@ -322,9 +352,12 @@ theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation
   have mints : memEq32 mem s.dataPtr m.keyPtr = true :=
     (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, h.mintAt.key, srcMint])
   have plain : memReadU32 mem (s.dataPtr + 109) = 0 := srcWords.native.trans unwrapped
-  have granted : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
+  have granted : (!(splBurnsFree mem (s.dataPtr + 32) ||
+      if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
       decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) r.keyPtr)) = false := by
-    rw [Bool.not_eq_false', pubkey_eq srcWords.delegate keyR, pubkey_eq srcWords.owner keyR,
+    rw [Bool.not_eq_false', Bool.or_eq_true]
+    refine .inr ?_
+    rw [pubkey_eq srcWords.delegate keyR, pubkey_eq srcWords.owner keyR,
       srcWords.delegateOpt, srcWords.allowance]
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed
@@ -343,8 +376,8 @@ theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation
     show ((8 : UInt8) == 7) = false by decide, show ((8 : UInt8) == 8) = true by decide]
   simp only [writeSrc, writeMint, (signsR own 2).trans signs, one_, two, mints, srcLen, mintLen, w45, mintInit,
     srcWords.state, srcInit,
-    plain, granted, covered, Bool.not_true, Bool.or_self, bne_self_eq_false, beq_self_eq_true, Bool.false_eq_true,
-    ↓reduceIte]
+    plain, granted, covered, Bool.not_true, Bool.and_false, Bool.or_self, bne_self_eq_false, beq_self_eq_true,
+    Bool.false_eq_true, ↓reduceIte]
   exact ⟨_, rfl⟩
 
 /-- Only the source and the mint can be written: the authority is passed read-only. -/
@@ -431,7 +464,9 @@ theorem accepts_of_ready_trailing {pid : Pubkey} {cpi : VerifyCpiHandler} {c : C
   rw [show UInt64.ofNat 121 = 121 from rfl] at at121
   rw [show UInt64.ofNat 36 = 36 from rfl] at at36
   have eight : (8 : UInt64).toNat = 8 := rfl
-  have delegate : splDelegateMem mem s a amount x = mem x := by
+  have delegate : (if splBurnsFree mem (s.dataPtr + 32) then mem else splDelegateMem mem s a amount) x = mem x := by
+    split
+    · rfl
     refine splDelegateMem_frame g.srcData x (fun inside => ?_) (fun inside => ?_)
     · unfold inSpan at inside
       rw [at121, eight] at inside
@@ -460,9 +495,9 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
     (answered : Answered mem' inv splTokenProgId (accounts src mint auth) c c') :
     Burned c c' mint src auth amount := by
   obtain ⟨s, m, a, h⟩ := shown_trailing at_
-  obtain ⟨ready, writes⟩ := inverted h at_ differ other accepted
-  have srcSize : (c.acctOrEmpty src).data.size = 165 := ready.source.2.1
-  have mintSize : (c.acctOrEmpty mint).data.size = 82 := ready.mintAccount.2
+  obtain ⟨⟨source, mintAccount, -, -, ready, balance, supplies⟩, writes⟩ := inverted h at_ differ other accepted
+  have srcSize : (c.acctOrEmpty src).data.size = 165 := source.2.1
+  have mintSize : (c.acctOrEmpty mint).data.size = 82 := mintAccount.2
   have srcLen : s.dataLen.toNat = 165 := h.srcAt.size.trans srcSize
   have mintLen : m.dataLen.toNat = 82 := h.mintAt.size.trans mintSize
   have g := geometry at_ h differ srcLen mintLen
@@ -491,19 +526,23 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
   rw [show UInt64.ofNat 72 = 72 from rfl] at at72
   rw [show UInt64.ofNat 121 = 121 from rfl] at at121
   rw [show UInt64.ofNat 36 = 36 from rfl] at at36
-  have two := twoWords (mem := splDelegateMem mem s a amount) (memReadU64 mem (s.dataPtr + 64) - amount)
+  generalize shape : (if splBurnsFree mem (s.dataPtr + 32) then mem else splDelegateMem mem s a amount) = paid at writes
+  have two := twoWords (mem := paid) (memReadU64 mem (s.dataPtr + 64) - amount)
     (memReadU64 mem (m.dataPtr + 36) - amount) g.amount g.supply g.words
   rw [← writes] at two
   obtain ⟨newAmount, newSupply, frame_⟩ := two
   have frame : ∀ x : UInt64, (x.toNat < s.lamportsPtr.toNat + 80 ∨ s.lamportsPtr.toNat + 88 ≤ x.toNat) →
       (x.toNat < m.lamportsPtr.toNat + 52 ∨ m.lamportsPtr.toNat + 60 ≤ x.toNat) →
-      mem' x = splDelegateMem mem s a amount x := fun x one two => by
+      mem' x = paid x := fun x one two => by
     refine frame_ x (fun inside => ?_) (fun inside => ?_)
     all_goals
       unfold inSpan at inside
       omega
   have delegateFrame : ∀ x : UInt64, (x.toNat < s.lamportsPtr.toNat + 88 ∨ s.lamportsPtr.toNat + 145 ≤ x.toNat) →
-      splDelegateMem mem s a amount x = mem x := fun x out => by
+      paid x = mem x := fun x out => by
+    rw [← shape]
+    split
+    · rfl
     refine splDelegateMem_frame g.srcData x (fun inside => ?_) (fun inside => ?_)
     · unfold inSpan at inside
       omega
@@ -524,10 +563,10 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
     rw [u64_add_toNat_noWrap (by omega), eight]
   have sLen := lenAt s sHigh
   have mLen := lenAt m mHigh
-  have srcNow := held s src srcMember ready.source.1 ⟨0, rfl, h.infos ▸ rfl⟩ (fun x inside => by
+  have srcNow := held s src srcMember source.1 ⟨0, rfl, h.infos ▸ rfl⟩ (fun x inside => by
     unfold inSpan at inside
     exact untouched x (by omega) (by omega)) (by omega)
-  have mintNow := held m mint mintMember ready.mintAccount.1 ⟨1, rfl, h.infos ▸ rfl⟩ (fun x inside => by
+  have mintNow := held m mint mintMember mintAccount.1 ⟨1, rfl, h.infos ▸ rfl⟩ (fun x inside => by
     unfold inSpan at inside
     exact untouched x (by omega) (by omega)) (by omega)
   unfold CpiAccountSnapshot.of cpiSnapshot at srcNow mintNow
@@ -581,8 +620,11 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
     have := offset s.dataPtr j (by omega)
     exact untouched _ (by omega) (by omega)
   have delegateKept : ∀ j, 76 ≤ j → j < 121 →
-      splDelegateMem mem s a amount (s.dataPtr + UInt64.ofNat j) = mem (s.dataPtr + UInt64.ofNat j) :=
+      paid (s.dataPtr + UInt64.ofNat j) = mem (s.dataPtr + UInt64.ofNat j) :=
     fun j low high => by
+      rw [← shape]
+      split
+      · rfl
       have where_ := offset s.dataPtr j (by omega)
       by_cases spend : DelegateSpend mem s a amount
       · by_cases zero : memReadU64 mem (s.dataPtr + 121) - amount = 0
@@ -622,7 +664,10 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
       rw [show UInt64.ofNat 72 = 72 from rfl] at read
       rw [read] at opt
       exact absurd (none.symm.trans opt) (by decide)
-    rw [frame _ (by omega) (by omega), splDelegateMem_noDelegate noSpend]
+    rw [frame _ (by omega) (by omega), ← shape]
+    split
+    · rfl
+    rw [splDelegateMem_noDelegate noSpend]
   have mintByte : ∀ j, j < 82 → (j < 36 ∨ 44 ≤ j) →
       mem' (m.dataPtr + UInt64.ofNat j) = mem (m.dataPtr + UInt64.ofNat j) := fun j lt out => by
     have := offset m.dataPtr j (by omega)
@@ -639,18 +684,19 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
       unfold inSpan at inside
       rw [eight] at inside
       exact untouched x (by omega) (by omega)
-  have enough := UInt64.le_iff_toNat_le.mp ready.balance
-  have supplied := UInt64.le_iff_toNat_le.mp ready.supply
-  refine ⟨ready.source, ready.mintAccount, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨srcLam, mintLam⟩⟩
-  · have allowed := ready.allowed
+  have enough := UInt64.le_iff_toNat_le.mp balance
+  have supplied := UInt64.le_iff_toNat_le.mp supplies
+  refine ⟨source, mintAccount, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨srcLam, mintLam⟩⟩
+  · rcases ready with free | allowed
+    · exact .inr (.inr free)
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed
-      exact Or.inr ⟨delegated.1, delegated.2, UInt64.le_iff_toNat_le.mp allowed⟩
+      exact Or.inr (Or.inl ⟨delegated.1, delegated.2, UInt64.le_iff_toNat_le.mp allowed⟩)
     · rw [ite_eq_right delegated] at allowed
       exact Or.inl allowed
-  · rw [srcAmount, UInt64.toNat_sub_of_le _ _ ready.balance]
+  · rw [srcAmount, UInt64.toNat_sub_of_le _ _ balance]
     exact Nat.sub_add_cancel enough
-  · rw [supplyNow, UInt64.toNat_sub_of_le _ _ ready.supply]
+  · rw [supplyNow, UInt64.toNat_sub_of_le _ _ supplies]
     exact Nat.sub_add_cancel supplied
   · exact ⟨srcOwnerKept, srcSizeNow.trans srcSize.symm, fun _ => srcLam, fun j out =>
       same s src 165 h.srcAt srcSize srcSizeNow srcShows.2 j fun lt => srcByte j lt out⟩
@@ -670,9 +716,10 @@ theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mi
 
 theorem ready_of_accepted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
     {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
-    (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
+    (differ : src ≠ mint) (other : mint ≠ auth) (own : ¬ FreeToBurn (c.acctOrEmpty src))
+    (accepted : defaultCpiHandler mem inv = (0, mem')) :
     BurnReady c src mint auth amount :=
-  ready_of_accepted_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_) differ other accepted
+  ready_of_accepted_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_) differ other own accepted
 
 theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
     {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
