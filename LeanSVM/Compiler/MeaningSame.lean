@@ -17,6 +17,12 @@ register_option svm_same.skipPlain : Bool := {
   defValue := false
   descr := "for tests only: svm_same leaves out its first attempt, with the plain joins" }
 
+/-- How many statements of a block `svm_same` proves at the same time. The proof is the same for every number. -/
+register_option svm_same.threads : Nat := {
+  defValue := 1
+  descr := "svm_same: how many statements of a block are proved at the same time. More of them take less time on a \
+    function with many statements and more memory; the proof is the same." }
+
 namespace LeanSVM.Compiler.Meaning
 
 /-- Every word is at most the largest one. -/
@@ -4515,6 +4521,154 @@ def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
       waiting := waiting.push this
   return out ++ waiting.filterMap (·.map (·.goal))
 
+/-! ### The statements of a block side by side
+
+A statement is proved by a walk that reads the state and adds to it: jumps, statements of blocks that are still to
+be opened, statements that become theorems, and what was learned. The statements of a block are taken in batches.
+Each statement of a batch starts from the state as it was before the batch, with a metavariable context that holds
+only its own goal and its own copy of every cache, and what it adds is put together in the order of the statements.
+So the proof does not depend on how many of them are proved at the same time. -/
+
+/-- How many statements start from the same state. A statement knows what was learned in the batches before. -/
+def batchSize : Nat := 64
+
+/-- A statement of the block that is still to be proved, with the `family` it is of. -/
+abbrev Work := Name × MVarId × Nat
+
+/-- What the proof of one statement has left. -/
+structure Done where
+  state : State
+  mctx : MetavarContext
+  /-- The heartbeats that the proof used. -/
+  used : Nat
+  /-- The constants that the thread added to its environment. The others do not have them. -/
+  added : List Name
+
+private def localConstants (env : Environment) : Array Name := env.constants.map₂.foldl (fun a n _ => a.push n) #[]
+
+/-- Proves the one statement, and with `drain` also all that it opens, the latest first. -/
+private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w : Work) : SameM Unit := do
+  let (n, g, family) := w
+  modify fun s => { s with family }
+  prove n g
+  if drain then
+    repeat
+      let some (n, g, family) := (← get).opened.back? | break
+      modify fun s => { s with opened := s.opened.pop, family }
+      prove n g
+
+/-- `proveOne` for each statement of one batch, at most `threads` of them at a time. A statement that fails on a thread,
+or that adds a constant there, which the others would not have, is proved again on the main thread, where it has all
+that was learned before it: so an error is the one that the statements give one after the other.
+
+Lean counts heartbeats by the thread. Each statement has `withRoom` of its own, which starts its count where it
+starts: what its thread did before does not matter. So the limit on one statement is the same as on one thread. What
+is left of `Env.deadline`, which is for all of the function, is left to each statement of the batch, and what they
+used is then counted on the main thread, where `checkBudget` sees it. -/
+def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) :
+    SameM Unit := do
+  let before ← get
+  let env ← read
+  let tests ← env.tests.get
+  let stood ← env.stood.mapM (·.get)
+  let named ← env.named.mapM (·.get)
+  let left := env.deadline - (← IO.getNumHeartbeats)
+  -- The state that every statement starts from.
+  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0 }
+  let tacticContext ← readThe Tactic.Context
+  let tacticState ← getThe Tactic.State
+  let termContext ← readThe Term.Context
+  let termState ← getThe Term.State
+  let metaContext ← readThe Meta.Context
+  let metaState ← getThe Meta.State
+  let main ← getMCtx
+  let cancel := (← readThe Core.Context).cancelTk?
+  -- The actions are made here, in order: each gets names of its own.
+  let actions ← work.mapM fun w => do
+    let decl := main.getDecl w.2.1
+    let decls := ({} : PersistentHashMap MVarId MetavarDecl).insert w.2.1 decl
+    let own : MetavarContext := { mvarCounter := main.mvarCounter, decls }
+    let act : Unit → CoreM Done := fun _ => do
+      let envBefore := localConstants (← getEnv)
+      let started ← IO.getNumHeartbeats
+      let own' : Env := { env with
+        deadline := started + left
+        tests := ← IO.mkRef tests
+        stood := ← stood.mapM fun v => IO.mkRef v
+        named := ← named.mapM fun v => IO.mkRef v }
+      let run : SameM (State × MetavarContext) := do
+        proveOne prove drain w
+        return (← get, ← getMCtx)
+      let term : TermElabM (State × MetavarContext) :=
+        (((run.run own').run' start).run tacticContext).run' tacticState
+      let meta' : MetaM (State × MetavarContext) := term.run' termContext termState
+      let (state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
+      let after := localConstants (← getEnv)
+      let added := if after.size == envBefore.size then [] else
+        let had : NameSet := envBefore.foldl NameSet.insert {}
+        (after.filter fun n => !had.contains n).toList
+      return { state, mctx, added, used := (← IO.getNumHeartbeats) - started }
+    Core.wrapAsync act cancel
+  let next ← IO.mkRef 0
+  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit Done)))
+  let worker : BaseIO Unit := do
+    for _ in [0:work.size] do
+      let i ← next.modifyGet fun i => (i, i + 1)
+      let some act := actions[i]? | break
+      let r ← (act ()).toBaseIO
+      results.modify (·.set! i (some (r.mapError fun _ => ())))
+  let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
+  for task in tasks do
+    IO.wait task
+  for r in ← results.get, w in work do
+    let done? := match r with
+      | some (.ok done) => if done.added.isEmpty then some done else none
+      | _ => none
+    match done? with
+    | none =>
+      trace[svm.same] "{w.1}: proved again on the main thread"
+      proveOne prove drain w
+      checkBudget
+    | some done =>
+      IO.addHeartbeats done.used
+      checkBudget
+      -- What the statement's proof made goes into the one metavariable context.
+      modifyThe Meta.State fun s =>
+        let m := s.mctx
+        let base := done.mctx.decls.foldl (init := 0) fun k id d => if id == w.2.1 then k else max k (d.index + 1)
+        let decls := done.mctx.decls.foldl (init := m.decls) fun all id d =>
+          if id == w.2.1 then all else all.insert id { d with index := m.mvarCounter + d.index }
+        { s with mctx := { m with
+          mvarCounter := m.mvarCounter + base
+          decls
+          eAssignment := done.mctx.eAssignment.foldl (init := m.eAssignment) fun all k v => all.insert k v
+          lAssignment := done.mctx.lAssignment.foldl (init := m.lAssignment) fun all k v => all.insert k v
+          dAssignment := done.mctx.dAssignment.foldl (init := m.dAssignment) fun all k v => all.insert k v } }
+      modify fun s => { s with
+        opened := s.opened ++ done.state.opened
+        lemmas := s.lemmas ++ done.state.lemmas
+        failed := s.failed ++ done.state.failed
+        gaveUp := s.gaveUp + done.state.gaveUp
+        jumps := done.state.jumps.foldl (init := s.jumps) fun all (n, flags, js) =>
+          match all.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
+          | some i => all.modify i fun (n, flags, have') => (n, flags, have' ++ js)
+          | none => all.push (n, flags, js)
+        learned := done.state.learned.fold (init := s.learned) fun all key found =>
+          let more := found.extract (before.learned.getD key #[]).size found.size
+          if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
+
+/-- `proveOne` for each of the statements, in batches. A batch of one is proved where it stands. -/
+def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+  for k in [0:(work.size + batchSize - 1) / batchSize] do
+    let batch := work.extract (k * batchSize) ((k + 1) * batchSize)
+    if h : batch.size = 1 then proveOne prove drain (batch[0]'(by omega))
+    else proveBatch prove (max 1 threads) drain batch
+
+/-- Without those jumps that what has been learned by now refutes: a statement of a batch does not know what its
+neighbours have found. -/
+def reachable (jumps : Array Jump) : SameM (Array Jump) :=
+  jumps.filterM fun j => return !(← closeAsLearned j.goal)
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -4637,6 +4791,20 @@ elab_rules : tactic
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
+      let threads := svm_same.threads.get (← getOptions)
+      -- A statement about a block unfolds it, and `simp` then adds to the environment the congruence theorems of the
+      -- blocks that it calls. One that a thread adds is not there for the others, and the statement is proved a second
+      -- time, so these are asked for first. The count of heartbeats is set back: for a long function they cost more
+      -- than the limit of the command, which what follows is held to.
+      let askFor (work : Array Same.Work) : TacticM Unit := do
+        let env ← getEnv
+        let started ← IO.getNumHeartbeats
+        for (n, _) in work do
+          for b in ((env.find? n).bind (·.value?)).elim #[] (·.getUsedConstants) do
+            if blocks.contains b then
+              withCurrHeartbeats do
+                discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
+        IO.setNumHeartbeats started
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do
@@ -4648,9 +4816,11 @@ elab_rules : tactic
       Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
-        if let some (n, g, family) := (← get).opened.back? then
-          modify fun s => { s with opened := s.opened.pop, family }
-          prove n g
+        unless (← get).opened.isEmpty do
+          let work := (← get).opened.reverse
+          modify fun s => { s with opened := #[] }
+          askFor work
+          Same.proveAll prove threads true work
           continue
         let pending := (← get).jumps
         if pending.isEmpty then break
@@ -4671,17 +4841,20 @@ elab_rules : tactic
         let some i := pending.findIdx? fun (n, _, _) => pending.all fun (n', _, _) => n' == n || !(below n').contains n
           | throwError "svm_same: the blocks call each other"
         let (n, _, jumps) := pending[i]!
-        modify fun s => { s with jumps := pending.eraseIdx! i }
+        let beside := (pending.eraseIdx! i).filter (·.1 == n)
+        let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
+        modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
+        let groups := found.filter (!·.isEmpty)
+        let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let mut goals ← Same.withRoom (Same.join jumps)
         let mut all := jumps
         -- The block's jumps with other constants among their arguments are joined now, too: their statements can
         -- differ in such a constant only.
-        let others := (← get).jumps.filter (·.1 == n)
+        let others := groups.extract 1 groups.size
         unless others.isEmpty do
-          modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
-          for (_, _, more) in others do
+          for more in others do
             goals := goals ++ (← Same.withRoom (Same.join more))
             all := all ++ more
           goals ← Same.withRoom (Same.pairTruths goals)
@@ -4695,11 +4868,14 @@ elab_rules : tactic
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
         goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
+        let mut work : Array Same.Work := #[]
         for g in goals, owner in owners do
           let kept := owner.filter fun f => (owners.filter (· == some f)).size == 1
           let family := kept.getD ((← get).families + 1)
           modify fun s => { s with family, families := max s.families family }
-          prove n g
+          work := work.push (n, g, family)
+        askFor work
+        Same.proveAll prove threads false work
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
