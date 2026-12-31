@@ -476,7 +476,8 @@ private def nativeLibrary (leanPath : String) : IO (Except String String) := do
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
     With `native` the tactics run as native code. Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false) :
+    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
+    (threads : Nat := 1) :
     IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
@@ -524,7 +525,10 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   let compile (name : String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
-        args := #["env", "lean"] ++ load ++ #["-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
+        -- The text of the certificate is the same for every number of threads, and so is the proof. `weak.`: not every
+        -- module imports `svm_same`.
+        args := #["env", "lean"] ++ load ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
+          (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
   let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))
