@@ -481,19 +481,31 @@ theorem ABITables.eq_of_fields {a b : ABITables} (modes : a.modes = b.modes)
   cases b
   simp_all
 
+theorem checkCellNodeWith_build (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) :
+    checkCellNodeWith (buildABITables ctx) rf nf ctx = checkCellNode rf nf ctx := by
+  funext n
+  simp only [checkCellNodeWith, checkCellNode, checkABICoreFactsCertWithTbl_build]
+
 theorem all_checkCellNode_of_tables {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx}
     {tbl : ABITables} (built : buildABITables ctx = tbl) {nodes : List LowerNode}
     (h : nodes.all (checkCellNodeWith tbl rf nf ctx) = true) :
     nodes.all (checkCellNode rf nf ctx) = true := by
   subst built
-  have same : checkCellNodeWith (buildABITables ctx) rf nf ctx = checkCellNode rf nf ctx := by
-    funext n
-    simp only [checkCellNodeWith, checkCellNode, checkABICoreFactsCertWithTbl_build]
-  rwa [same] at h
+  rwa [checkCellNodeWith_build] at h
 
 def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
   checkFunctionKinds ctx.target &&
     ctx.cert.nodes.toList.all (checkCellNode rf nf ctx)
+
+/-- `checkCellNodes` as it runs: the tables are built once and not searched for again at each node. -/
+def checkCellNodesFast (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
+  checkFunctionKinds ctx.target &&
+    let tbl := buildABITables ctx
+    ctx.cert.nodes.toList.all (checkCellNodeWith tbl rf nf ctx)
+
+@[csimp] theorem checkCellNodes_eq_fast : checkCellNodes = checkCellNodesFast := by
+  funext rf nf ctx
+  simp only [checkCellNodes, checkCellNodesFast, checkCellNodeWith_build]
 
 /-- The relation the certificate's facts give: the ABI frames, and the facts hold on the IR stack. -/
 abbrev cellK (rf : RegFactsCert) (nf : NarrowFactsCert) : KontSpec :=
