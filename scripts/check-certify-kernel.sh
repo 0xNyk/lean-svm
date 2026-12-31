@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 # With `--native` every `--kernel-proof` below is given it.
+# At most PARALLEL programs run at a time. Another one starts beside a running one only with MIN_GB of memory available.
+# A failure does not stop the others; the script fails at the end and names every program that failed.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
@@ -22,8 +24,11 @@ set -euo pipefail
 
 [[ $# -eq 0 || $* == --native ]] || { echo "usage: $0 [--native]" >&2; exit 2; }
 native=("$@")
+PARALLEL="${PARALLEL:-3}"
+MIN_GB="${MIN_GB:-40}"
 
-lake build lean-svm \
+# the native library is built here, once: the programs that run side by side find it built
+lake build lean-svm ${native:+LeanSVM:shared} \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
@@ -46,14 +51,31 @@ lake env lean "$work/join.lean"
 mod=LeanSVM.Svm.RealBytesChainProg
 entry=$mod.helperCertFixtureEntry
 lake env "$bin" build "$mod" "$entry" -o "$work/good.so" --certify >/dev/null
+
+# also after a failure below, no program is left running
+trap wait EXIT
+available_gb() { awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo; }
+# Run a check in the background, when there is room for it.
+start() {
+  local running
+  while running="$(jobs -rp | wc -l)"
+      [ "$running" -ge "$PARALLEL" ] || { [ "$running" -gt 0 ] && [ "$(available_gb)" -lt "$MIN_GB" ]; }; do
+    sleep 1
+  done
+  "$@" </dev/null &
+}
+failed() { echo "FAIL: $1" | tee -a "$work/failed"; }
+
 # The third argument is the theorem that must have been checked.
-passes() {
-  local log="$work/$2.log"
-  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" | tee "$log"
-  grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
-    echo "FAIL: $2 did not get $3 (see $log)"
-    exit 1
-  }
+passes() { start certified "$@"; }
+certified() {
+  local log="$work/$2.log" begun=$SECONDS
+  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" >"$log" 2>&1 || true
+  if grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log"; then
+    echo "$2: $3, $((SECONDS - begun)) s"
+  else
+    failed "$2 did not get $3 (see $log)"
+  fi
 }
 passes "$mod" "$entry" certifiedElf_so --so "$work/good.so"
 
@@ -79,17 +101,16 @@ echo "flipped .so rejected by the kernel: OK"
 
 sys=LeanSVM.Svm.CertSyscallProg
 # Programs outside the supported class must fail, each for its own reason.
-refused() {
+refused() { start refuses "$@"; }
+refuses() {
   local module=$1 decl=$2 reason=$3 log="$work/$2.log"
   if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof "${native[@]}" >"$log" 2>&1; then
-    echo "FAIL: $decl was accepted"
-    exit 1
+    failed "$decl was accepted"
+  elif grep -q "$reason" "$log"; then
+    echo "$decl refused: OK"
+  else
+    failed "$decl was not refused with '$reason' (see $log)"
   fi
-  grep -q "$reason" "$log" || {
-    echo "FAIL: $decl was not refused with '$reason' (see $log)"
-    exit 1
-  }
-  echo "$decl refused: OK"
 }
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
@@ -256,3 +277,9 @@ for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelp
   echo "certificate for $name compiles: OK"
 done
 
+wait
+if [ -e "$work/failed" ]; then
+  cat "$work/failed"
+  exit 1
+fi
+echo "all programs: OK"
