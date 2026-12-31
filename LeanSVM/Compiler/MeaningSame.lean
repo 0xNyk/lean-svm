@@ -979,9 +979,6 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
     if let some f := conds[plain]? then return ← said f.holds f.proof
-    -- A join can leave the same word on both sides.
-    if let (``LE.le, #[.const ``UInt64 _, _, a, b]) := plain.getAppFnArgs then
-      if a == b then return ← said true (← mkEqTrue (mkApp (mkConst ``UInt64.le_refl) a))
     match c with
     | .app (.app (.const ``Or _) a) b =>
       let left ← known? a
