@@ -1206,16 +1206,27 @@ theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
 
 /-! ## Whole-program check (what `--certify` runs) -/
 
-/-- Checked facts, the whole-program preamble and `checkCellNodes`. Sound by `validateCell_sound`. -/
-def validateCellWith (rf : RegFactsCert) (nf : NarrowFactsCert) (m : MonoProgram) (ro : MonoRodata) (p : Program)
+/-- The whole-program preamble and `checkCellNodes`, for facts that are checked already. -/
+def validateCellFacts (rf : RegFactsCert) (nf : NarrowFactsCert) (m : MonoProgram) (ro : MonoRodata) (p : Program)
     (cert : LowerCert) : Bool :=
   let ctx : LowerCtx := ⟨m, ro, p, cert⟩
-  checkRegFacts p rf && checkNarrowFacts p nf && checkMonoProgram m && checkProgramCFG p &&
+  checkMonoProgram m && checkProgramCFG p &&
     OptimizeProofs.certifyLoweredProg p && checkRodataCert p p.rodataTables && checkRootBindingABI m ro p cert &&
     LowerHelperABI.checkNodeLinksABI ctx && checkCellNodes rf nf ctx
 
+/-- The facts checked, and `validateCellFacts`. Sound by `validateCell_sound`. -/
+def validateCellWith (rf : RegFactsCert) (nf : NarrowFactsCert) (m : MonoProgram) (ro : MonoRodata) (p : Program)
+    (cert : LowerCert) : Bool :=
+  checkRegFacts p rf && checkNarrowFacts p nf && validateCellFacts rf nf m ro p cert
+
 def validateCell (m : MonoProgram) (ro : MonoRodata) (p : Program) (cert : LowerCert) : Bool :=
   validateCellWith (computeRegFacts p) (computeNarrowFacts p) m ro p cert
+
+/-- Computed facts have been checked where they were computed. -/
+theorem validateCell_eq_facts (m : MonoProgram) (ro : MonoRodata) (p : Program) (cert : LowerCert) :
+    validateCell m ro p cert = validateCellFacts (computeRegFacts p) (computeNarrowFacts p) m ro p cert := by
+  rw [validateCell, validateCellWith, LowerRegFacts.compute_checked, LowerNarrowMask.computeNarrow_checked]
+  rfl
 
 end LeanSVM.Compiler.LowerStackCell
 

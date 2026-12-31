@@ -2662,22 +2662,21 @@ def emit (env : Lean.Environment) (entry : Lean.Name) (p : Program) : Except Str
   else throw "replayed lowering certificate rejected"
 
 /-- Fast `emit` computing `computeRegFacts` and `computeNarrowFacts` once and sharing them
-    between `emitRawWith` and the independent checker. -/
+    between `emitRawWith` and the independent checker, which does not check them a second time. -/
 def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
     Except String LowerEvidence := do
   let (m, ro) ← LowerExtract.extractForLower env entry
   let rf := LowerRegFacts.computeRegFacts p
   let nf := LowerNarrowMask.computeNarrowFacts p
   let ev ← emitRawWith rf nf entry p m ro
-  if LowerStackCell.validateCellWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
+  if LowerStackCell.validateCellFacts rf nf ev.monoProg ev.rodata p ev.lowerCert then
     return ev
   else throw "replayed lowering certificate rejected"
 
 @[csimp] theorem emit_eq_fast : emit = emitFast := by
   funext env entry p
-  unfold emit emitFast LowerStackCell.validateCell
-  dsimp only
-  simp only [emitRaw_eq_with]
+  unfold emit emitFast
+  simp only [emitRaw_eq_with, LowerStackCell.validateCell_eq_facts]
 
 /-- Successful emission always passes the independent checker. -/
 theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)

@@ -397,9 +397,9 @@ theorem validateCell_sound {m : MonoProgram} {ro : MonoRodata} {p : Program} {ce
     (h : LowerStackCell.validateCell m ro p cert = true) (x : Input) (clean : LowerStackCell.CellClean p x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
     LowerRefinesCursorAt (LowerStackCell.cellPriv p.allocates) m ro p x := by
-  simp only [LowerStackCell.validateCell, LowerStackCell.validateCellWith, LowerStackCell.checkCellNodes,
-    Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hRf, hNf⟩, _⟩, _⟩, _⟩, _⟩, hRoot⟩, _⟩, hKinds, hNodes⟩ := h
+  simp only [LowerStackCell.validateCell, LowerStackCell.validateCellWith, LowerStackCell.validateCellFacts,
+    LowerStackCell.checkCellNodes, Bool.and_eq_true] at h
+  obtain ⟨⟨hRf, hNf⟩, ⟨⟨_, hRoot⟩, _⟩, hKinds, hNodes⟩ := h
   exact LowerStackCell.replay_with_cell (ctx := ⟨m, ro, p, cert⟩)
     ⟨_, hRf⟩ ⟨_, hNf⟩ hRoot
     (fun n hn => checkCellNode_sound _ n x ⟨_, hRf⟩ ⟨_, hNf⟩
