@@ -147,12 +147,15 @@ def round (p : Program) (cap : Nat) (cert : AllocCert) : AllocCert :=
 
 def rounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
   | 0, cert => cert
-  | n + 1, cert => rounds p cap n (round p cap cert)
+  | n + 1, cert =>
+    let next := round p cap cert
+    if next = cert then cert else rounds p cap n next
 
 def blockCount (p : Program) : Nat :=
   p.helpers.foldl (init := p.entry.blocks.size) fun n h => n + h.blocks.size
 
-/-- Without a loop or a recursion that allocates, a longest path visits each block at most once. -/
+/-- Without a loop or a recursion that allocates, a longest path visits each block at most once. Nearly always a few
+rounds are enough, and `rounds` stops when one changes nothing. -/
 def computeAllocCert (p : Program) (maxDepth : Nat) : AllocCert :=
   rounds p (room maxDepth + 1) (blockCount p + 1) ⟨#[], []⟩
 
