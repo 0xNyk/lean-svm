@@ -4558,25 +4558,26 @@ def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
       waiting := waiting.push this
   return out ++ waiting.filterMap (·.map (·.goal))
 
-/-! ### The statements of a block side by side
+/-! ### Several pieces of work side by side
 
-A statement is proved by a walk that reads the state and adds to it: jumps, statements of blocks that are still to
-be opened, statements that become theorems, and what was learned. The statements of a block are taken in batches.
-Each statement of a batch starts from the state as it was before the batch, with a metavariable context that holds
-only its own goal and its own copy of every cache, and what it adds is put together in the order of the statements.
-So the proof does not depend on how many of them are proved at the same time. -/
+Proving a statement and joining a group of jumps read the state and add to it: jumps, statements of blocks that are
+still to be opened, statements that become theorems, and what was learned. Such pieces of work are taken in batches.
+Each piece of a batch starts from the state as it was before the batch, with a metavariable context that holds only
+its own goals and its own copy of every cache, and what it adds is put together in the order of the pieces. So the
+proof does not depend on how many of them run at the same time. -/
 
-/-- How many statements start from the same state. A statement knows what was learned in the batches before. -/
+/-- How many pieces of work start from the same state. One knows what was learned in the batches before. -/
 def batchSize : Nat := 64
 
 /-- A statement of the block that is still to be proved, with the `family` it is of. -/
 abbrev Work := Name × MVarId × Nat
 
-/-- What the proof of one statement has left. -/
-structure Done where
+/-- What one piece of work has left. -/
+structure Done (α : Type) where
+  result : α
   state : State
   mctx : MetavarContext
-  /-- The heartbeats that the proof used. -/
+  /-- The heartbeats that it used. -/
   used : Nat
   /-- The constants that the thread added to its environment. The others do not have them. -/
   added : List Name
@@ -4594,16 +4595,16 @@ private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w 
       modify fun s => { s with opened := s.opened.pop, family }
       prove n g
 
-/-- `proveOne` for each statement of one batch, at most `threads` of them at a time. A statement that fails on a thread,
-or that adds a constant there, which the others would not have, is proved again on the main thread, where it has all
-that was learned before it: so an error is the one that the statements give one after the other.
+/-- Runs each action of one batch, at most `threads` of them at a time. With each goes what it works on: the goals
+that it assigns. One that fails on a thread, or that adds a constant there, which the others would not have, runs
+again on the main thread, where it has all that was learned before it: so an error is the one that the actions give
+one after the other.
 
-Lean counts heartbeats by the thread. Each statement has `withRoom` of its own, which starts its count where it
-starts: what its thread did before does not matter. So the limit on one statement is the same as on one thread. What
-is left of `Env.deadline`, which is for all of the function, is left to each statement of the batch, and what they
-used is then counted on the main thread, where `checkBudget` sees it. -/
-def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) :
-    SameM Unit := do
+Lean counts heartbeats by the thread. Each action has `withRoom` of its own, which starts its count where it starts:
+what its thread did before does not matter. So the limit on one action is the same as on one thread. What is left of
+`Env.deadline`, which is for all of the function, is left to each action of the batch, and what they used is then
+counted on the main thread, where `checkBudget` sees it. -/
+def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
   let before ← get
   let env ← read
   let tests ← env.tests.get
@@ -4621,11 +4622,11 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
   let main ← getMCtx
   let cancel := (← readThe Core.Context).cancelTk?
   -- The actions are made here, in order: each gets names of its own.
-  let actions ← work.mapM fun w => do
-    let decl := main.getDecl w.2.1
-    let decls := ({} : PersistentHashMap MVarId MetavarDecl).insert w.2.1 decl
+  let actions ← work.mapM fun (goals, piece) => do
+    let decls := goals.foldl (init := ({} : PersistentHashMap MVarId MetavarDecl)) fun all g =>
+      all.insert g (main.getDecl g)
     let own : MetavarContext := { mvarCounter := main.mvarCounter, decls }
-    let act : Unit → CoreM Done := fun _ => do
+    let act : Unit → CoreM (Done α) := fun _ => do
       let envBefore := localConstants (← getEnv)
       let started ← IO.getNumHeartbeats
       let own' : Env := { env with
@@ -4633,21 +4634,21 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
         tests := ← IO.mkRef tests
         stood := ← stood.mapM fun v => IO.mkRef v
         named := ← named.mapM fun v => IO.mkRef v }
-      let run : SameM (State × MetavarContext) := do
-        proveOne prove drain w
-        return (← get, ← getMCtx)
-      let term : TermElabM (State × MetavarContext) :=
+      let run : SameM (α × State × MetavarContext) := do
+        let result ← piece
+        return (result, ← get, ← getMCtx)
+      let term : TermElabM (α × State × MetavarContext) :=
         (((run.run own').run' start).run tacticContext).run' tacticState
-      let meta' : MetaM (State × MetavarContext) := term.run' termContext termState
-      let (state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
+      let meta' : MetaM (α × State × MetavarContext) := term.run' termContext termState
+      let (result, state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
       let after := localConstants (← getEnv)
       let added := if after.size == envBefore.size then [] else
         let had : NameSet := envBefore.foldl NameSet.insert {}
         (after.filter fun n => !had.contains n).toList
-      return { state, mctx, added, used := (← IO.getNumHeartbeats) - started }
+      return { result, state, mctx, added, used := (← IO.getNumHeartbeats) - started }
     Core.wrapAsync act cancel
   let next ← IO.mkRef 0
-  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit Done)))
+  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit (Done α))))
   let worker : BaseIO Unit := do
     for _ in [0:work.size] do
       let i ← next.modifyGet fun i => (i, i + 1)
@@ -4657,24 +4658,26 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
   let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
   for task in tasks do
     IO.wait task
-  for r in ← results.get, w in work do
+  let mut out := #[]
+  for r in ← results.get, (goals, piece) in work do
     let done? := match r with
       | some (.ok done) => if done.added.isEmpty then some done else none
       | _ => none
     match done? with
     | none =>
-      trace[svm.same] "{w.1}: proved again on the main thread"
-      proveOne prove drain w
+      trace[svm.same] "a piece of work runs again on the main thread"
+      out := out.push (← piece)
       checkBudget
     | some done =>
+      out := out.push done.result
       IO.addHeartbeats done.used
       checkBudget
-      -- What the statement's proof made goes into the one metavariable context.
+      -- What the piece of work made goes into the one metavariable context.
       modifyThe Meta.State fun s =>
         let m := s.mctx
-        let base := done.mctx.decls.foldl (init := 0) fun k id d => if id == w.2.1 then k else max k (d.index + 1)
+        let base := done.mctx.decls.foldl (init := 0) fun k id d => if goals.contains id then k else max k (d.index + 1)
         let decls := done.mctx.decls.foldl (init := m.decls) fun all id d =>
-          if id == w.2.1 then all else all.insert id { d with index := m.mvarCounter + d.index }
+          if goals.contains id then all else all.insert id { d with index := m.mvarCounter + d.index }
         { s with mctx := { m with
           mvarCounter := m.mvarCounter + base
           decls
@@ -4693,13 +4696,20 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
         learned := done.state.learned.fold (init := s.learned) fun all key found =>
           let more := found.extract (before.learned.getD key #[]).size found.size
           if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
+  return out
 
-/-- `proveOne` for each of the statements, in batches. A batch of one is proved where it stands. -/
-def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+/-- `apart` for all of the pieces, batch by batch. A batch of one runs where it stands. -/
+def apartAll {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
+  let mut out := #[]
   for k in [0:(work.size + batchSize - 1) / batchSize] do
     let batch := work.extract (k * batchSize) ((k + 1) * batchSize)
-    if h : batch.size = 1 then proveOne prove drain (batch[0]'(by omega))
-    else proveBatch prove (max 1 threads) drain batch
+    if h : batch.size = 1 then out := out.push (← (batch[0]'(by omega)).2)
+    else out := out ++ (← apart (max 1 threads) batch)
+  return out
+
+/-- `proveOne` for each of the statements, side by side. -/
+def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+  discard <| apartAll threads (work.map fun w => (#[w.2.1], proveOne prove drain w))
 
 /-- Without those jumps that what has been learned by now refutes: a statement of a batch does not know what its
 neighbours have found. -/
@@ -4885,15 +4895,15 @@ elab_rules : tactic
         let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
-        let mut goals ← Same.withRoom (Same.join jumps)
-        let mut all := jumps
         -- The block's jumps with other constants among their arguments are joined now, too: their statements can
         -- differ in such a constant only.
         let others := groups.extract 1 groups.size
+        let all := groups.flatten
+        -- Each group starts from the same state, as the statements of a block do: what one of them learns is not there
+        -- for the next, so that they can be joined at the same time and the proof is the same for every number.
+        let made ← Same.apartAll threads (groups.map fun js => (js.map (·.goal), Same.withRoom (Same.join js)))
+        let mut goals := made.flatten
         unless others.isEmpty do
-          for more in others do
-            goals := goals ++ (← Same.withRoom (Same.join more))
-            all := all ++ more
           goals ← Same.withRoom (Same.pairTruths goals)
         -- A goal that is left of one jump stays in that jump's family, unless others of it are left too: from here on
         -- each of them is a statement of its own.
