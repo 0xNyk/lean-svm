@@ -445,8 +445,7 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
               have hLen35 : m₁ (inv.dataPtr + 2) = 1 → 35 ≤ inv.dataLen.toNat := fun h1 => by
                 have hT := (Bool.or_eq_false_iff.mp hLO).1
                 simp [h1] at hT
-                rw [hT]
-                decide
+                exact UInt64.le_iff_toNat_le.mp hT
               have hSetOpt : ∀ off : UInt64, MemAgreeOutside priv
                   (let m1 := memWriteU32 m₁ (tgt.dataPtr + off) (m₁ (inv.dataPtr + 2)).toUInt32
                    if (m₁ (inv.dataPtr + 2) == 1) = true then
