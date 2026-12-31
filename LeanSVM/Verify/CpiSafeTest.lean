@@ -5,14 +5,15 @@ import LeanSVM.Verify.HandlerClosesTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.HandlerReadsTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
+import LeanSVM.Verify.SignedEntryWithTest
 import LeanSVM.Verify.CreateTokenHandlerTest
 import LeanSVM.Svm.CheckerCreateFixtures.Proofs
 import LeanSVM.Verify.Hygiene
 
 /-!
 Entries of the SDK's tests run the same under the guard (`lean-svm#173`), from the entry theorems: a token transfer
-under an `if`, the same with two closes behind it and with the clock that keeps the time, a signed entry with a call, a
-check with a stored bump, and the two kinds of creation.
+under an `if`, the same with two closes behind it and with the clock that keeps the time, a signed entry with a call,
+written as `entryPda` and as `signedEntry`, a check with a stored bump, and the two kinds of creation.
 -/
 set_option autoImplicit false
 
@@ -101,6 +102,26 @@ example : Clears (Handler.entryPda TransactionHandlerSignedTest.authority Handle
   calls_clear
 example : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRecord.storedBump (holder := 1) (off := 8))
     (fun _ => DslPdaStoredBumpTest.changeVote)) := by calls_clear
+
+open TransactionHandlerSignedTest in
+example : Clears (Handler.signedEntry authority startEpoch sendRewards (fun due _ _ => due != 0)) := by calls_clear
+open TransactionHandlerSignedTest in
+example : Clears (Handler.signedEntry (authority.storedBump 0 24) startEpoch sendRewards (dupErr := 7)) := by
+  calls_clear
+-- the entries as a program declares them
+example : Clears TransactionHandlerSignedTest.startEpochEntry := by calls_clear
+example : Clears TransactionHandlerSignedTest.storedBumpEntry := by calls_clear
+example : Clears SignedEntryWithTest.storeBumpEntry := by calls_clear
+
+/-- `sendRewards` with one byte less than its data in the buffer. -/
+def tightRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
+  { TransactionHandlerSignedTest.sendRewards with ixReserve := 8 }
+
+/-- error: certify: the size of the call `LeanSVM.Verify.CpiSafeTest.tightRewards` is not proved: -/
+#guard_msgs (substring := true) in
+open TransactionHandlerSignedTest in
+example : Clears (Handler.signedEntry authority startEpoch tightRewards) := by calls_clear
+
 open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
 example : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) := by calls_clear
 open CreateTokenHandlerTest in

@@ -209,6 +209,24 @@ private def handlerEntry (goal : MVarId) (h : Expr) (names : List Name) (tactic 
     afterPremise (nameOf h) aft
   | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
 
+/-- `gate` for the two kinds of address check, and the check itself. -/
+private def gateSafe : TacticM (TSyntax `tactic) :=
+  `(tactic| first
+    | exact LeanSVM.Verify.CpiSafePda.gateSafe_check _
+    | exact LeanSVM.Verify.CpiSafePda.gateSafe_storedBump _ _ _)
+
+/-- An entry from a handler and the call it signs: `safe` and `bounded` are asked of the handler, `sized` of the
+call. -/
+private def signedEntry (goal : MVarId) (h call : Expr) (names : List Name) (tactic : TacticM (TSyntax `tactic)) :
+    TacticM Unit := do
+  match ← run goal tactic with
+  | [safe, bounded, size] =>
+    premise safe h names true
+    premise bounded h names false
+    let sized ← sized
+    closeWith size `(tactic| exact fun _ _ _ => $sized) m!"the size of the call `{nameOf call}`"
+  | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
+
 /-- The applications of `name` in `e`, in the order they are written. -/
 private partial def writtenIn (name : Name) (e : Expr) : Array (Array Expr) :=
   if e.isAppOf name then #[e.getAppArgs] else
@@ -357,12 +375,20 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     handlerEntry goal args[args.size - 3]! [`now]
       `(tactic| refine LeanSVM.Verify.CpiSafeEntry.entryTimed_runsSame $C _ (by decide) ?_ ?_ ?_ _)
   | ``LeanSVM.Verify.Handler.entryPda =>
-    handlerEntry goal args[args.size - 3]! [`signer, `now]
-      `(tactic| (
-        refine LeanSVM.Verify.CpiSafePda.entryPda_runsSame $C _ ?gate _ (by decide) ?_ ?_ ?_ _ _
-        case gate => first
-          | exact LeanSVM.Verify.CpiSafePda.gateSafe_check _
-          | exact LeanSVM.Verify.CpiSafePda.gateSafe_storedBump _ _ _))
+    handlerEntry goal args[args.size - 3]! [`signer, `now] do
+      let gateSafe ← gateSafe
+      `(tactic| refine LeanSVM.Verify.CpiSafePda.entryPda_runsSame $C _ (by $gateSafe:tactic) _ (by decide)
+        ?_ ?_ ?_ _ _)
+  | ``LeanSVM.Verify.Handler.signedEntryWith =>
+    signedEntry goal args[args.size - 6]! args[args.size - 5]! [`signer, `now] do
+      let gateSafe ← gateSafe
+      `(tactic| refine LeanSVM.Verify.CpiSafePda.signedEntryWith_runsSame $C $covers _ (by $gateSafe:tactic) _ _ _
+        (by decide) (by decide) ?_ ?_ ?_ _ _ _)
+  | ``LeanSVM.Verify.Handler.signedEntry =>
+    signedEntry goal args[args.size - 6]! args[args.size - 5]! [`now] do
+      let gateSafe ← gateSafe
+      `(tactic| refine LeanSVM.Verify.CpiSafePda.signedEntry_runsSame $C $covers _ (by $gateSafe:tactic) _ _ _
+        (by decide) (by decide) ?_ ?_ ?_ _ _ _)
   | ``LeanSVM.Verify.Handler.createEntry =>
     let [safe, bounded] ← run goal
         `(tactic| refine LeanSVM.Verify.CpiSafeCreate.createEntry_runsSame $C $covers _ _ (by decide) ?_ ?_
