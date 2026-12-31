@@ -3244,6 +3244,13 @@ partial def walk (g : MVarId) : SameM Unit := do
           else if let some f ← (← conditions).findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
+          -- A family passes `¬d` where the block passed `False` for `d`: what is known is about `d`.
+          if let (none, some d) := (decided?, c.not?) then
+            if let some f ← (known ++ (← conditions)).findM? fun f => withReducible <| isDefEq f.cond d then
+              let h ← if f.holds then
+                  app ``eq_false #[c, ← app ``not_not_intro #[d, ← mkOfEqTrue f.proof]]
+                else app ``eq_true #[c, ← mkOfEqFalse f.proof]
+              decided? := some ⟨a, !f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
             -- A block that only passes the condition on does not need it decided: the split would only make jumps.
             -- An equation is left open at first. This can lose a proof, since words that later blocks or the source
@@ -5357,6 +5364,256 @@ def Closed.keys (g : Closed) : Array ((Expr × Nat × UInt64) × Bool) := Id.run
     if c.isAppOf ``Eq || c.isAppOf ``LE.le || c.isAppOf ``LT.lt then out := out.push ((c, k, all - at' k), holds)
   return out
 
+/-- What one side of a split has after it: a variable, such as what a call returns, or a proposition. -/
+structure After where
+  old : Expr
+  type : Expr
+  fact : Bool
+
+/-- Two jumps of one statement to the same block that one split on `c` has made, as one statement about the one jump
+for both: an argument that is the same in both stays, one that is `True` in one and `False` in the other is `c` or
+`¬c`, any other word is `if c then a else b`, and so is the source. The variables that a side has after the split are
+variables of the statement, and what it assumes there stands as `c → f` or `¬c → f`, so that nothing is dropped. Each
+of the two jumps follows from the statement by `c` alone, with any values for the variables of the other side: it is
+true when the two are. `none`: they are not two such jumps. -/
+def putTogether? (one two : Jump) : SameM (Option Jump) := do
+  if ← one.goal.isAssigned <||> two.goal.isAssigned then return none
+  let d₁ ← one.goal.getDecl
+  let d₂ ← two.goal.getDecl
+  let ds₁ := d₁.lctx.foldl (init := #[]) Array.push
+  let ds₂ := d₂.lctx.foldl (init := #[]) Array.push
+  let mut i := 0
+  while i < ds₁.size && i < ds₂.size && ds₁[i]!.fvarId == ds₂[i]!.fvarId do i := i + 1
+  if i == ds₁.size || i == ds₂.size then return none
+  -- The side where the condition holds comes first.
+  let t₁ ← instantiateMVars ds₁[i]!.type
+  let t₂ ← instantiateMVars ds₂[i]!.type
+  let swapped := t₁ == mkNot t₂
+  unless swapped || t₂ == mkNot t₁ do return none
+  let (yes, no, dy, dn) := if swapped then (two, one, ds₂, ds₁) else (one, two, ds₁, ds₂)
+  let c := if swapped then t₂ else t₁
+  let hy := dy[i]!.toExpr
+  let hn := dn[i]!.toExpr
+  let own (ds : Array LocalDecl) : Array FVarId := (ds.extract i ds.size).map (·.fvarId)
+  let after := own dy ++ own dn
+  -- Each part of a term is looked at once: the terms here share most of their parts.
+  let mentions (e : Expr) (wanted : FVarId → Bool) : Bool := (collectFVars {} e).fvarIds.any wanted
+  let early (e : Expr) : Bool := !mentions e after.contains
+  unless early c do return none
+  let collect (ds : Array LocalDecl) : MetaM (Option (Array After)) := do
+    let mut out : Array After := #[]
+    for d in ds.extract (i + 1) ds.size do
+      if d.isAuxDecl then continue
+      if d.isLet then return none
+      let type ← instantiateMVars d.type
+      let vars := out.filterMap fun a => if a.fact then none else some a.old.fvarId!
+      if mentions type fun f => after.contains f && !vars.contains f then return none
+      out := out.push ⟨d.toExpr, type, ← isProp type⟩
+    return some out
+  let some ay ← yes.goal.withContext (collect dy) | return none
+  let some an ← no.goal.withContext (collect dn) | return none
+  -- A variable of one side can stand behind a metavariable.
+  let both (j : Jump) : SameM (Expr × Expr) := j.goal.withContext do
+    let (l, r) ← sides j.goal
+    return (← instantiateMVars l, ← instantiateMVars r)
+  let (ly, ry) ← both yes
+  let (ln, rn) ← both no
+  let parts (e : Expr) : Expr × Option Expr := match bindParts? e with
+    | some (j, k) => (j, some k)
+    | none => (e, none)
+  let (jy, ky) := parts ly
+  let (jn, kn) := parts ln
+  unless ky == kn && ky.all early && jy.getAppFn == jn.getAppFn && jy.getAppNumArgs == jn.getAppNumArgs do return none
+  let onto (j : Expr) : Expr := match ky with
+    | some _ => mkAppN ly.getAppFn (ly.getAppArgs.set! (ly.getAppNumArgs - 2) j)
+    | none => j
+  let base := if swapped then d₂ else d₁
+  let lctx := (own dy).foldl (init := base.lctx) fun l f => l.erase f
+  let insts := base.localInstances.filter fun x => early x.fvar
+  -- The variables of each side anew, and the implications, in order.
+  let rec declare (cond : Expr) (todo : List After) (olds news binders : Array Expr)
+      (k : Array Expr → Array Expr → Array Expr → SameM (Option Jump)) : SameM (Option Jump) := do
+    match todo with
+    | [] => k olds news binders
+    | a :: rest =>
+      let type := a.type.replaceFVars olds news
+      if a.fact then
+        withLocalDeclD impliedName (← mkArrow cond type) fun h =>
+          declare cond rest olds news (binders.push h) k
+      else
+        withLocalDeclD `v type fun v =>
+          declare cond rest (olds.push a.old) (news.push v) (binders.push v) k
+  withLCtx lctx insts do
+    let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
+    declare c ay.toList #[] #[] #[] fun oldy newy by_ => do
+    declare (mkNot c) an.toList #[] #[] #[] fun oldn newn bn => do
+      let inY (e : Expr) : Expr := e.replaceFVars oldy newy
+      let inN (e : Expr) : Expr := e.replaceFVars oldn newn
+      let argsY := jy.getAppArgs.map inY
+      let argsN := jn.getAppArgs.map inN
+      let (ry, rn) := (inY ry, inN rn)
+      let mut args := argsY
+      let mut flags : Array (Nat × Bool) := #[]
+      let mut words : Array Nat := #[]
+      let mut k := 0
+      while k < argsY.size do
+        let a := argsY[k]!
+        let b := argsN[k]!
+        if a != b then
+          if let (some x, some y) := (constant? a, constant? b) then
+            unless x != y && (a.isConstOf ``True || a.isConstOf ``False) do return none
+            let p := if x then c else mkNot c
+            let d ← if x then pure inst else synthInstance (mkApp (mkConst ``Decidable) p)
+            args := (args.set! k p).set! (k + 1) d
+            flags := flags.push (k, x)
+            k := k + 1
+          else
+            unless ← isWord a do return none
+            args := args.set! k (← app ``ite #[← inferType a, c, inst, a, b])
+            words := words.push k
+        k := k + 1
+      -- Only where the block has split and passes on which way it went: two jumps that differ in words alone can come
+      -- from a split of the source, and their one statement would be another one.
+      if flags.isEmpty then return none
+      let l := onto (mkAppN jy.getAppFn args)
+      let β ← inferType ry
+      let r ← if ry == rn then pure ry else app ``ite #[β, c, inst, ry, rn]
+      let body ← mkEq l r
+      unless ← isTypeCorrect body do return none
+      let binders := by_ ++ bn
+      let statement ← instantiateMVars (← mkForallFVars binders body (usedOnly := false) (usedLetOnly := false))
+      -- Nothing of one side alone is left in it, such as the hypothesis of the split in a source.
+      if statement.hasExprMVar || mentions statement (!lctx.contains ·) then
+        trace[svm.same] "not put together: a variable of one side is left in{indentExpr statement}"
+        return none
+      let whole ← mkFreshExprSyntheticOpaqueMVar statement (← one.goal.getTag)
+      let (_, inner) ← whole.mvarId!.intros
+      -- Each of the two from the statement.
+      let prove (side : Jump) (positive : Bool) : MetaM Unit := side.goal.withContext do
+        let h := if positive then hy else hn
+        let mine := if positive then ay else an
+        let cond := if positive then c else mkNot c
+        -- The values that the binders take, in the order of the binders.
+        let mut applied : Expr := whole
+        let mut values : Array Expr := #[]
+        for first in by_.map (fun _ => true) ++ bn.map (fun _ => false) do
+          let domain := (← whnf (← inferType applied)).bindingDomain!
+          let ours := first == positive
+          let value ← if ours then
+              let n := if first then values.size else values.size - by_.size
+              let some a := mine[n]? | failure
+              if a.fact then withLocalDeclD `a cond fun x => mkLambdaFVars #[x] a.old
+              else pure a.old
+            else if ← isProp domain then
+              let .forallE _ other body _ := domain | failure
+              withLocalDeclD `a other fun x => do
+                let no ← if positive then pure (mkApp x h) else pure (mkApp h x)
+                mkLambdaFVars #[x] (← mkFalseElim (body.instantiate1 x) no)
+            else mkDefault domain
+          values := values.push value
+          applied := mkApp applied value
+        let at' (e : Expr) : Expr := e.replaceFVars binders values
+        -- The sides of the statement, step by step to the sides of the jump.
+        let mut current := args.map at'
+        let mut left ← mkEqRefl (at' l)
+        let reached (current : Array Expr) : Expr := onto (mkAppN jy.getAppFn current)
+        for (k, inYes) in flags do
+          -- The argument is `c` where the first side passes `True`, and `¬c` where it passes `False`.
+          let p := current[k]!
+          let own := current[k + 1]!
+          let truth := inYes == positive
+          let F ← withLocalDeclD `p (mkSort 0) fun q => withLocalDecl `i .instImplicit
+            (mkApp (mkConst ``Decidable) q) fun d =>
+              mkLambdaFVars #[q, d] (onto (mkAppN jy.getAppFn ((current.set! k q).set! (k + 1) d)))
+          let proofOfP ← if !inYes && positive then mkAppM ``not_not_intro #[h] else pure h
+          let value := mkConst (if truth then ``True else ``False)
+          let dec := mkConst (if truth then ``instDecidableTrue else ``instDecidableFalse)
+          let eq ← mkExpectedTypeHint (← app (if truth then ``eq_true else ``eq_false) #[p, proofOfP]) (← mkEq p value)
+          let step ← app (if truth then ``flag_known_true else ``flag_known_false) #[none, F, p, own, eq]
+          let before := reached current
+          current := (current.set! k value).set! (k + 1) dec
+          left ← mkEqTrans left (← mkExpectedTypeHint step (← mkEq before (reached current)))
+        for k in words do
+          let a := at' argsY[k]!
+          let b := at' argsN[k]!
+          let α ← inferType a
+          let eq ← app (if positive then ``if_pos else ``if_neg) #[c, inst, h, α, a, b]
+          let F ← withLocalDeclD `v α fun v => mkLambdaFVars #[v] (onto (mkAppN jy.getAppFn (current.set! k v)))
+          let before := reached current
+          current := current.set! k (if positive then a else b)
+          left ← mkEqTrans left (← mkExpectedTypeHint (← mkCongrArg F eq) (← mkEq before (reached current)))
+        let right ← if ry == rn then mkEqRefl (at' r)
+          else app (if positive then ``if_pos else ``if_neg) #[c, inst, h, β, at' ry, at' rn]
+        let (wantL, wantR) ← sides side.goal
+        let proof ← mkEqTrans (← mkEqSymm left) (← mkEqTrans applied right)
+        let want ← mkEq wantL wantR
+        -- A wrong proof would be found by the kernel only, at the end of the whole run.
+        Meta.check proof
+        unless ← isDefEq (← inferType proof) want do throwError "svm_same: the two jumps do not follow{indentExpr want}"
+        side.goal.assign (← mkExpectedTypeHint proof want)
+      prove yes true
+      prove no false
+      let known := yes.known.filter fun f => early f.cond && early f.proof
+      let known := known.filter fun f => no.known.any fun g => g.cond == f.cond && g.holds == f.holds
+      return some { goal := inner, known, source := { expr := (← inner.withContext (sides inner)).2 },
+                    family := one.family }
+
+/-- Blocks with fewer jumps keep them as they are, see `families`. -/
+def manyFamilyJumps : Nat := 64
+
+/-- The jumps to one block, where those of a statement that one split has made are put together, the last split
+first, until none is left to put together. -/
+def families (jumps : Array Jump) : SameM (Array Jump) := do
+  let mut groups : Std.HashMap Nat (Array Jump) := {}
+  let mut order : Array Nat := #[]
+  let mut alone : Array Jump := #[]
+  for j in jumps do
+    if j.family == 0 then alone := alone.push j
+    else
+      if !groups.contains j.family then order := order.push j.family
+      groups := groups.insert j.family ((groups.getD j.family #[]).push j)
+  -- One statement for two costs more to walk than either: only where the jumps of the block are many, and on average
+  -- two or more of one statement, is it what stops them from doubling at every block.
+  if jumps.size < manyFamilyJumps || jumps.size - alone.size < 2 * order.size then return jumps
+  let shared (a b : Jump) : MetaM Nat := do
+    let x := (← a.goal.getDecl).lctx.foldl (init := #[]) fun s d => s.push d.fvarId
+    let y := (← b.goal.getDecl).lctx.foldl (init := #[]) fun s d => s.push d.fvarId
+    let mut i := 0
+    while i < x.size && i < y.size && x[i]! == y[i]! do i := i + 1
+    return i
+  let mut out := alone
+  for family in order do
+    checkBudget
+    let mut js := groups.getD family #[]
+    repeat
+      let mut pairs : Array (Nat × Nat × Nat) := #[]
+      for i in [0:js.size] do
+        for k in [i+1:js.size] do
+          let (some a, some b) := (js[i]?, js[k]?) | continue
+          pairs := pairs.push (← shared a b, i, k)
+      let mut made : Option (Nat × Nat × Jump) := none
+      for (_, i, k) in pairs.qsort fun a b => a.1 > b.1 do
+        let (some a, some b) := (js[i]?, js[k]?) | continue
+        if let some j ← attempt? (putTogether? a b) then
+          made := some (i, k, j)
+          break
+      let some (i, k, j) := made | break
+      js := (js.eraseIdx! k).eraseIdx! i |>.push j
+    out := out ++ js
+  return out
+
+/-- The jumps by the constants `true` and `false` among their arguments, which a join keeps. -/
+def byFlags (jumps : Array Jump) : SameM (Array (Array Jump)) := do
+  let mut grouped : Array (Array Bool × Array Jump) := #[]
+  for j in jumps do
+    let key ← j.goal.withContext do
+      let l := (← sides j.goal).1
+      return ((bindParts? l).elim l (·.1)).getAppArgs.filterMap constant?
+    grouped := match grouped.findIdx? (·.1 == key) with
+      | some i => grouped.modify i fun (k, js) => (k, js.push j)
+      | none => grouped.push (key, #[j])
+  return grouped.map (·.2)
+
 /-- The statements about one block, where two that differ only in a truth value are made one. -/
 def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
   -- What a statement assumes is then among its hypotheses.
@@ -5725,7 +5982,10 @@ elab_rules : tactic
         let beside := (pending.eraseIdx! i).filter (·.1 == n)
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
-        let groups := found.filter (!·.isEmpty)
+        let before := found.flatten.size
+        let together ← Same.families found.flatten
+        trace[svm.same] "{n}: {before} jumps of families, {together.size} after they are put together"
+        let groups ← Same.byFlags together
         let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
