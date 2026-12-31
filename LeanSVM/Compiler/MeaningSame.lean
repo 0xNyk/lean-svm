@@ -3625,7 +3625,10 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
-          unless inSource || (choseValue && addChecked p) || (testedWords.any fun x => (p.find? (· == x)).isSome) do
+          -- Or the source asks `p` itself: where it asks the condition of the path in another form, it needs `p` there.
+          let sourceAsks := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == p.not?.getD p).isSome
+          unless inSource || sourceAsks || (choseValue && addChecked p) ||
+              (testedWords.any fun x => (p.find? (· == x)).isSome) do
             continue
           -- `p` about what the jump `i` passes.
           let at' (i : Nat) := p.replace fun e =>
