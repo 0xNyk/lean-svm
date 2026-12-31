@@ -4981,23 +4981,25 @@ elab_rules : tactic
       tests.set {}
       let deadline := (← IO.getNumHeartbeats) + Same.firstBudget
       discard <| (named.run { known allJoins deadline with splitPassed }).run {}
-    -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
-    -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. So the plain joins
-    -- are tried first, and where they fail all of the function is done once more with all of them. What is taken back
-    -- includes what the kernel has said. Where that fails too, the jumps are split on all that they pass.
+    -- An equation that the blocks only pass on is left open at first; where that fails, all of the function is done
+    -- once more with every passed condition decided at its jump. Some ways to one statement at a join make some long
+    -- functions possible, but a statement that they find can be too strong to prove, or cost the kernel more than
+    -- several plain ones, which only shows later: so they are tried last. What is taken back includes what the kernel
+    -- has said.
     if svm_same.skipPlain.get (← getOptions) then attempt true else
     let before ← Tactic.saveState
-    tryCatchRuntimeEx (do
-        attempt false
-        unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof")
-      fun plain => do
+    let checked (splitPassed : Bool) : TacticM Unit := do
+      attempt false splitPassed
+      unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof"
+    tryCatchRuntimeEx (checked false) fun plain => do
+      before.restore
+      trace[svm.same] "once more with every passed condition split, after: {plain.toMessageData}"
+      tryCatchRuntimeEx (checked true) fun split => do
         before.restore
-        trace[svm.same] "once more with all joins, after: {plain.toMessageData}"
+        trace[svm.same] "once more with all joins, after: {split.toMessageData}"
         -- The message of the plain attempt is often the easier one to read.
-        tryCatchRuntimeEx (attempt true) fun all => do
-          before.restore
-          tryCatchRuntimeEx (attempt false (splitPassed := true)) fun _ =>
-            throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
+        tryCatchRuntimeEx (attempt true) fun all =>
+          throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
 
 
 /-! ### A property of every block
