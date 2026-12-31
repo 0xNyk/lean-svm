@@ -1662,6 +1662,16 @@ run_elab do
   unless lemmas.contains ``Compiler.Meaning.ite_same do
     throwError "the arms were not compared under their condition: {lemmas}"
 
+/-! A join keeps its implications as they are written there. The leaf that needs one can know the premise only in the
+form that it has settled: here the call is unfolded and its `if` is decided (Percolator `calcF`, where the closer then
+searched at each such leaf until the time was up). -/
+
+-- The word is the sum of two flags: it can be wrong by the first, by the second or by both.
+theorem keptPremise (p : Ptr) (x y w a b c d : UInt64) (hc : ¬x = 0) (hc : ¬x ≤ w)
+    (implied : ¬pickWord x x y ≤ w → pickWord x a y ≤ b) (implied : ¬pickWord x x y ≤ w → pickWord x c y ≤ d) :
+    rawStoreU64 p ((if a ≤ b then 0 else 1) + (if c ≤ d then 0 else 65536)) = rawStoreU64 p 0 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the

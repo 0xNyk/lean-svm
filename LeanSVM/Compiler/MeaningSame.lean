@@ -1644,16 +1644,41 @@ def scalarFunction (env : Environment) (n : Name) : Bool :=
     | some (.defnInfo d) => d.type.isForall && scalar d.type
     | _ => false
 
+/-- `c` with the program's functions unfolded and what the conditions name written, and that the two are the same. -/
+def writtenOut (c : Expr) : MetaM (Expr × Expr) := do
+  -- Unfolding has no proof of its own.
+  let unfolded ← deltaExpand c (scalarFunction (← getEnv))
+  writeNamed unfolded (← mkEqRefl unfolded)
+
 /-- `f` with the program's functions unfolded and what the conditions name written. One fact can name a call where
 another has what the function does, and a word where another has what the condition says that it is. -/
 def inFull (f : Fact) : MetaM Fact := do
-  -- Unfolding has no proof of its own.
-  let unfolded ← deltaExpand f.cond (scalarFunction (← getEnv))
-  let (c, eq) ← writeNamed unfolded (← mkEqRefl unfolded)
+  let (c, eq) ← writtenOut f.cond
   if c == f.cond then return f
   let value := mkConst (if f.holds then ``True else ``False)
+  let some (_, unfolded, _) := (← inferType eq).eq? | return f
   let start ← mkExpectedTypeHint f.proof (← mkEq unfolded value)
   return { f with cond := c, proof := ← mkEqTrans (← mkEqSymm eq) start }
+
+/-- What the kept implications say at this leaf, where the premise is met only once it is unfolded and settled: it was
+written where the join was, and the facts here are in the form that the leaf uses. -/
+def impliedHere (known : Array Fact) (values : Array (Expr × Expr × Expr)) : SameM (Array Fact) := do
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail || d.userName.eraseMacroScopes != impliedName then continue
+    let .forallE _ a b _ ← instantiateMVars d.type | continue
+    if (← implied? known d.toExpr a b).isSome then continue
+    let (named, eq) ← writtenOut a
+    let premise ← settle known named values
+    if premise.expr == a then continue
+    let holds ← withLocalDeclD `p premise.expr fun p => do
+      let written ← mkEqMPR eq (← mkEqMPR (← premise.getProof) p)
+      mkLambdaFVars #[p] (mkApp d.toExpr (← mkExpectedTypeHint written a))
+    let some f ← implied? known holds premise.expr b | continue
+    let f ← inFull f
+    let c ← settle known f.cond values
+    out := out.push { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+  return out
 
 /-- The proof that `f` is wrong beside the facts `known`, if it is by itself or the opposite of one of them. -/
 def wrong? (known : Array Fact) (f : Fact) : MetaM (Option Expr) := do
@@ -1984,6 +2009,14 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
   let known := given.filter (!hasIf ·) ++ settled
   for f in known do
     if let some h ← wrong? (known ++ given) f then return ← close h
+  -- What a kept implication says is only compared with what is known. Split on it as well, a goal that is refused takes
+  -- three times as long.
+  if full then
+    let more ← impliedHere known values
+    for f in more do
+      if let some h ← wrong? (known ++ given) f then return ← close h
+    unless more.isEmpty do
+      if let some h ← wrongNumbers? (known ++ more) full then return ← close h
   -- The difference of two words that are the same is 0, which the arithmetic does not see inside a product.
   let equal ← boundedByEachOther known
   for f in known do
