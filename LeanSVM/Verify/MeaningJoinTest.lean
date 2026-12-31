@@ -1562,6 +1562,43 @@ run_elab joinsFamilies 8 id
 -- of them, and the families are what makes fewer.
 run_elab joinsFamilies 3 fun _ => 0
 
+/-! A jump passes 0 where the other passes a word that a checked addition has been made with. The source asks for that
+addition later, and by then the condition between the two paths stands only in the value that it chose. What the second
+path knows of the addition has to be in the statement. -/
+
+def storeTwo (a s : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 a >>= fun _ => storeU64 p 8 s
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+      Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let c ← Lean.Meta.mkLE x (Lean.toExpr (5 : UInt64))
+    let sum ← Lean.Meta.mkAdd y x
+    let added ← Lean.Meta.mkLE y sum
+    let jump (a s : Lean.Expr) (i : Nat) : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) a s p
+      let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let first ← Lean.Meta.withLocalDeclD `hc c fun _ => jump zero x 1
+    let second ← Lean.Meta.withLocalDeclD `hc (Lean.mkNot c) fun _ =>
+      Lean.Meta.withLocalDeclD `h added fun _ => jump y sum 1
+    let jumps := #[first, second]
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && e.bindingDomain! == Lean.mkNot c).isSome do
+        throwError "nothing is kept of the second path:\n{type}"
+      unless (type.find? fun e => e.isAppOfArity ``LE.le 4 && e.appFn!.appArg! == y && e.appArg! == sum).isSome do
+        throwError "the checked addition is not in the statement:\n{type}"
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 

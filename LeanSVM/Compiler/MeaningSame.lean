@@ -3105,6 +3105,10 @@ def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := d
     unless (constant? r.expr).isSome do return out
     return out.push (x, r.expr, ← mkEqTrans (← mkEqSymm d.toExpr) (← r.getProof))
 
+/-- `a ≤ a + b`, what a checked addition leaves. -/
+def addChecked (p : Expr) : Bool :=
+  p.isAppOfArity ``LE.le 4 && p.appArg!.isAppOfArity ``HAdd.hAdd 6 && p.appArg!.appFn!.appArg! == p.appFn!.appArg!
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -3381,6 +3385,9 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     for (before, c, sides) in paths.conditions do
       unless before.isEmpty && sides.size == goals.size do continue
       let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+      -- Or the condition chose a value that the statement names. The walk can split on it there, and needs on each side
+      -- what only that side knows of a checked addition: the code has made it, the source asks it later.
+      let choseValue := linked.any fun (_, e, _) => (e.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
@@ -3402,7 +3409,8 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
-          unless inSource || (testedWords.any fun x => (p.find? (· == x)).isSome) do continue
+          unless inSource || (choseValue && addChecked p) || (testedWords.any fun x => (p.find? (· == x)).isSome) do
+            continue
           -- `p` about what the jump `i` passes.
           let at' (i : Nat) := p.replace fun e =>
             if e.isMVar then (vars.find? (·.2 == e)).map (·.1[i]!) else none
