@@ -27,7 +27,7 @@ grep -Fq "differs from strict compiler output" build/mismatch.log
 # Ordinary stack allocation and clock results.
 lake env .lake/build/bin/lean-svm build Examples.CompilerRegression Examples.CompilerRegression.inlinedStackHelper \
   -o build/stack.so --certify
-for name in clockEntrypoint slotEntrypoint bufferEntrypoint; do
+for name in clockEntrypoint slotEntrypoint bufferEntrypoint betweenEntrypoint; do
   lake env .lake/build/bin/lean-svm build Examples.ClockReplay "Examples.ClockReplay.$name" -o "build/$name.so" --certify
 done
 # Compiled helper-walk shapes (#110 Stage 2G/2H).

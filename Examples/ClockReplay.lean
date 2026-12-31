@@ -36,4 +36,15 @@ def bufferEntrypoint (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   if n == 1 then logBuffer n else inHelper input
 
+/-- The clock is read between a buffer and a call: seeds of an address check, the slot, a call (lean-svm#198). -/
+def betweenEntrypoint (input : Ptr) : SolanaM Unit := do
+  let seeds ← stackAlloc 64
+  storeU64 seeds 0 7
+  storeU64 input 80 (← getClockSlot)
+  let buf ← stackAlloc 48
+  CPI.writeInstruction buf (input + 48) 0 0 (buf + 40) 8
+  storeU64 buf 40 5
+  let rc ← sysInvokeSignedC buf 0 0 0 0
+  SolanaM.require (rc == 0) rc
+
 end Examples.ClockReplay
