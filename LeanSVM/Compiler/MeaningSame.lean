@@ -443,6 +443,8 @@ structure Env where
   allJoins : Bool
   /-- Whether a join has come out with as many statements as jumps, and tries them in groups. -/
   inGroups : Bool := false
+  /-- Whether every condition that a jump passes on is decided there, also an equation that the block only hands on. -/
+  splitPassed : Bool := false
   /-- The count of heartbeats at which the attempt with all joins gives up. -/
   deadline : Nat
 
@@ -2716,9 +2718,10 @@ partial def walk (g : MVarId) : SameM Unit := do
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
             -- A block that only passes the condition on does not need it decided: the split would only make jumps.
-            -- Only an equation is left open, by experience and not by reason: a comparison handed on has been seen
-            -- to choose words, one by it and one by its negation, which are then settled apart and never related.
-            unless c.eq?.isNone || usesItself (← getEnv) env.blocks n k do continue
+            -- An equation is left open at first. This can lose a proof, since words that later blocks or the source
+            -- choose by it are then not related: a function that fails is done once more with `splitPassed`. A
+            -- comparison is never left open.
+            unless env.splitPassed || c.eq?.isNone || usesItself (← getEnv) env.blocks n k do continue
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
           let args := jump.getAppArgs
@@ -4974,14 +4977,14 @@ elab_rules : tactic
     let named : Same.SameM Unit := tryCatchRuntimeEx run fun e => do
       let some why := (← get).failed.back? | throw e
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
-    let attempt (allJoins : Bool) : TacticM Unit := withCurrHeartbeats do
+    let attempt (allJoins : Bool) (splitPassed := false) : TacticM Unit := withCurrHeartbeats do
       tests.set {}
       let deadline := (← IO.getNumHeartbeats) + Same.firstBudget
-      discard <| (named.run (known allJoins deadline)).run {}
+      discard <| (named.run { known allJoins deadline with splitPassed }).run {}
     -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
     -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. So the plain joins
     -- are tried first, and where they fail all of the function is done once more with all of them. What is taken back
-    -- includes what the kernel has said.
+    -- includes what the kernel has said. Where that fails too, the jumps are split on all that they pass.
     if svm_same.skipPlain.get (← getOptions) then attempt true else
     let before ← Tactic.saveState
     tryCatchRuntimeEx (do
@@ -4991,8 +4994,10 @@ elab_rules : tactic
         before.restore
         trace[svm.same] "once more with all joins, after: {plain.toMessageData}"
         -- The message of the plain attempt is often the easier one to read.
-        tryCatchRuntimeEx (attempt true) fun all =>
-          throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
+        tryCatchRuntimeEx (attempt true) fun all => do
+          before.restore
+          tryCatchRuntimeEx (attempt false (splitPassed := true)) fun _ =>
+            throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
 
 
 /-! ### A property of every block
