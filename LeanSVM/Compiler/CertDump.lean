@@ -31,6 +31,7 @@ import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.CertChunk
 import LeanSVM.Compiler.CellCheck
+import LeanSVM.Compiler.StackReport
 import LeanSVM.Compiler.FramePlaced
 import LeanSVM.SBPF.UniqueLabels
 import LeanSVM.Compiler.LabelTree
@@ -1428,27 +1429,6 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.LabelTree\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
-open RuntimeFrameSafety SpillReachability ProgramRefinement in
-/-- For a message only: where `checkSpillProgFrame` refuses, as the first function with a block it refuses, the block,
-and its first refused statement, or the jump or return that ends it. -/
-private def spillRefusal (layout : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (sp : Int)
-    (cert : SpillProgCert) (p : Program) : String := Id.run do
-  for u in [:p.helpers.size + 1] do
-    let some (d, fc, f) := spillNodeInfo layout ec hs sp cert p u | continue
-    if (depthsOfNode p layout.maxDepth u).isEmpty then continue
-    let place := s!"function `{f.name}`"
-    for b in f.blocks do
-      if spillNodeBlock cert p u d fc f b then continue
-      let some entry := lookupKey fc.blocks b.id | return s!"{place}, block {b.id}, which has no certificate"
-      let mut st : SpillState := (entry, blockWritten fc b.id, !cert.useAccWalk || b.id ∈ d.clean)
-      for s in b.stmts do
-        let some next := spillNodeRun cert p u d f st [s]
-          | return s!"{place}, block {b.id}, statement `{(formatStmt s).trimAscii}`"
-        st := next
-      return s!"{place}, block {b.id}, the jump or return at its end"
-    unless spillNodeHead cert p u d fc f do return s!"{place}, the summary of its calls"
-  return "the bounds of the whole program"
-
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
     Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
     certificate BEFORE returning `.ok` (fail-closed). -/
@@ -1507,7 +1487,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     unless SpillReachability.checkSpillProgFrame cellFrame cellEntry cellHelpers sp cellSpill norm do
       throw ("renderCursorCertModule: a load or store is not shown to stay off the stack cell and the saved " ++
         "registers, or the pointers or the count of a syscall are not bounded (checkSpillProgFrame of the rewrite): " ++
-        spillRefusal cellFrame cellEntry cellHelpers sp cellSpill norm)
+        StackReport.spillRefusal cellFrame cellEntry cellHelpers sp cellSpill norm)
     unless CellCheck.checkArity norm do
       throw "renderCursorCertModule: a call passes another number of arguments than its function takes (checkArity)"
     unless HostSafeCert.checkCertAllocMatch norm cellEntry cellHelpers do
@@ -1525,7 +1505,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp
       spillCert res.optProg do
     throw ("renderCursorCertModule: synthesized SpillProgCert failed checkSpillProgFrame: " ++
-      spillRefusal layout res.entryCert res.helperCerts sp spillCert res.optProg)
+      StackReport.spillRefusal layout res.entryCert res.helperCerts sp spillCert res.optProg)
   unless res.optProg.entry.params == #[entryParam] do
     throw "renderCursorCertModule: entry function does not have single pointer parameter"
   let allocMatch := checkCertAllocMatch res.optProg res.entryCert res.helperCerts

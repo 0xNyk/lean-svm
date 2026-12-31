@@ -143,15 +143,23 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 
 ## The Proof Chain (Lean Source → Shipped sBPF ELF)
 
-What is **proved** and what is only **checked** differ between the two commands.
+What is **proved** and what is only **checked** differ between the commands.
 
 - `lake exe lean-svm build ... --certify` **runs the checks** of the lowering, the optimizer, the machine code and the
-  ELF image when it compiles the program, and refuses to write the `.so` if one fails. Each check has a soundness
-  theorem, but `--certify` does not put them together into a theorem about the program.
+  ELF image when it compiles the program, and refuses to write the `.so` if one fails. Each of these has a soundness
+  theorem, but `--certify` does not put them together into a theorem about the program, and the premises of these
+  theorems stay open. One premise is that no load or store touches the private words that the compiler keeps on the
+  stack: the stack cell and the saved registers. The source does not have these words, so a program that reads them
+  can do something else than its source says. `--certify` refuses stores that may reach them, by a check without a
+  theorem, and **does not check loads**.
+- `lake exe lean-svm certify <Module> <entry> --check-spill <program.so>` checks this premise for loads and stores and
+  names the first place that it refuses. A correct program can be refused too. Where an address is read from data,
+  `inputAddr` checks it.
 - `lake exe lean-svm certify <Module> <entry> --kernel-proof` **writes the theorem** that puts them together for one
   program, and the Lean kernel checks it: `CertifiedElf suppliedElf entry`
-  ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. Programs with `.rodata` get the
-  older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
+  ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. It includes the check of
+  `--check-spill`, and refuses a program that may show the private words to a program it calls. Programs with `.rodata`
+  get the older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
   within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs.
 
 ### 1. Link-by-Link Chain
@@ -160,7 +168,7 @@ What is **proved** and what is only **checked** differ between the two commands.
 |---|---|---|
 | **Source → lowered IR** | The extracted `MonoProgram` runs as the lowered `SbfIR` program does, with the stack cell as the only private memory of a program with stack buffers. | `validateCell_sound`, `LowerProgramReplay.cell_sound` ([`LowerProgramReplay.lean`](LeanSVM/Compiler/LowerProgramReplay.lean)) |
 | **Lowered IR → optimized IR** | The optimizer's trace preserves the IR's meaning. | `validateOptProgram_sound` ([`OptimizeEndToEnd.lean`](LeanSVM/Compiler/OptimizeEndToEnd.lean)) |
-| **Optimized IR → instructions** | Register allocation and code generation refine the IR; memory accesses stay off the live spill slots. | `validateMachineProgram_sound` ([`ProgramEndToEnd.lean`](LeanSVM/Compiler/ProgramEndToEnd.lean)), `MachineReplay.sound` ([`MachineReplay.lean`](LeanSVM/Compiler/MachineReplay.lean)) |
+| **Optimized IR → instructions** | Register allocation and code generation refine the IR, if memory accesses stay off the live spill slots, which `--check-spill` and `--kernel-proof` check. | `validateMachineProgram_sound` ([`ProgramEndToEnd.lean`](LeanSVM/Compiler/ProgramEndToEnd.lean)), `MachineReplay.sound` ([`MachineReplay.lean`](LeanSVM/Compiler/MachineReplay.lean)) |
 | **Instructions → ELF bytes** | The bytes decode to the instructions, and the raw machine on the words does what the instruction machine does. | `assemble_sound` ([`AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean)), `checkElfImage_sound` ([`CertifiedImage.lean`](LeanSVM/Compiler/CertifiedImage.lean)), `ElfReplay.certifiedImage` ([`ElfReplay.lean`](LeanSVM/Compiler/ElfReplay.lean)) |
 | **The whole program** | One certificate of the above gives the theorem about the bytes. The program's repository carries no proof for it. | `certifiedElf_of_certificate` ([`ElfStepBridge.lean`](LeanSVM/Svm/ElfStepBridge.lean)), [`StrictElfDischargeCursor.lean`](LeanSVM/Compiler/StrictElfDischargeCursor.lean) |
 

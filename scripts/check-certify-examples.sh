@@ -65,3 +65,18 @@ lake env .lake/build/bin/lean-svm build Examples.JoinConstantReplay Examples.Joi
 # A record chosen by an `if` and used after it.
 lake env .lake/build/bin/lean-svm build Examples.RecordJoinProgramReplay Examples.RecordJoinProgramReplay.entry \
   -o build/record_join.so --certify
+# `--certify` does not check loads (lean-svm#273): it writes a program that loads through an unchecked address, and
+# `--check-spill` refuses it and names the place.
+for name in load uncheckedLoad; do
+  lake env .lake/build/bin/lean-svm build LeanSVM.Compiler.InputAddrTest "LeanSVM.Compiler.InputAddrTest.$name" \
+    -o "build/$name.so" --certify
+done
+lake env .lake/build/bin/lean-svm certify LeanSVM.Compiler.InputAddrTest LeanSVM.Compiler.InputAddrTest.load \
+  --check-spill build/load.so >build/load.spill.log
+grep -Fq "Whole-program spill frame check passed" build/load.spill.log
+if lake env .lake/build/bin/lean-svm certify LeanSVM.Compiler.InputAddrTest \
+    LeanSVM.Compiler.InputAddrTest.uncheckedLoad --check-spill build/uncheckedLoad.so >build/uncheckedLoad.log 2>&1; then
+  echo "Unexpected acceptance of a load through an unchecked address" >&2
+  exit 1
+fi
+grep -Fq "first refused in function" build/uncheckedLoad.log

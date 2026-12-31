@@ -10,6 +10,7 @@ import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.CertKernel
 import LeanSVM.Compiler.DataLenBoundsCertify
+import LeanSVM.Compiler.StackReport
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -29,7 +30,10 @@ private def usage : String :=
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
-  "  --certify         Emit certified pre-peephole ELF (spill-safety, source-bound lowering, .text)\n" ++
+  "  --certify         Emit certified pre-peephole ELF (spill-safety, source-bound lowering, .text). Refuses\n" ++
+  "                    unsafe stores and does not check loads\n" ++
+  "  --check-spill     Check that loads and stores stay off the stack cells and saved registers, as\n" ++
+  "                    --kernel-proof does, without the proof; names the first place that is refused\n" ++
   "  --certify-strict  Alias for --certify (full strict certification)\n" ++
   "  --require-read-bounds  Fail unless the read-bounds VC passes (implies --certify)\n" ++
   "  --oracle          Run deterministic JSONL differential oracle over stdin/stdout\n" ++
@@ -153,14 +157,9 @@ def main (args : List String) : IO UInt32 := do
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
         if flags.head? == some "--check-spill" then
-          unless layout.maxDepth ≤ callDepthCpi do
-            IO.eprintln s!"spill check failed: {declStr}: the program nests more than {callDepthCpi} calls, \
-              the certifier supports {callDepthCpi}"
-            return 1
-          let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
-          let cert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
-          unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp cert res.optProg do
-            IO.eprintln s!"spill check failed: {declStr} rejected synthesized SpillProgCert"
+          if let some place := StackReport.refusal res then
+            IO.eprintln s!"spill check failed: {declStr}: loads and stores are not shown to stay off the stack cells \
+              and saved registers, first refused in {place}"
             return 1
           let nh := res.optProg.helpers.size
           IO.println s!"Whole-program spill frame check passed (depth {layout.maxDepth}, helpers {nh})."
@@ -247,6 +246,7 @@ def main (args : List String) : IO UInt32 := do
           IO.println res.asmDump
           IO.println ""
         IO.println res.formatCertStats
+        IO.println "  loads        : NOT CHECKED here (`certify --check-spill` and `certify --kernel-proof` check them)"
         IO.println (DataLenBounds.readBoundsStatus res.optProg)
         IO.println s!"  output       : {outPath}"
         return 0

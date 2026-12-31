@@ -8,7 +8,8 @@ know that the address is in the input, so an access through it cannot reach the 
 
 The strict compile runs the trace gate, which looks at stores only: that pair is checked below. The certificate
 checker also refuses the load without the check: `load` and `uncheckedLoad` are run through `certify --kernel-proof`
-by `scripts/check-certify-kernel.sh`, which also runs `entry`.
+by `scripts/check-certify-kernel.sh`, which also runs `entry`. `build --certify` writes both programs, and
+`certify --check-spill` refuses the second (`scripts/check-certify-examples.sh`).
 -/
 
 set_option autoImplicit false
