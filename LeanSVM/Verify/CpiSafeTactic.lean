@@ -94,7 +94,7 @@ private def stops (env : Environment) (name : Name) : Bool :=
     || isMatcherCore env name || isCasesOnRecursor env name
 
 private def sized : TacticM Term :=
-  `(⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, Nat.le_of_ble_eq_true rfl⟩)
+  `(⟨by decide, Nat.le_of_ble_eq_true rfl, by decide, Nat.le_of_ble_eq_true rfl⟩)
 
 /-- An entry with every `verifiedBody compiled h` replaced by what `h` says `compiled` is, and the proof of the
 equality. `compiled` is that only by `h`, so `simp` cannot make this step. -/

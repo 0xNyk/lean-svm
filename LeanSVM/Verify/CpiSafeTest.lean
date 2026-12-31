@@ -6,6 +6,7 @@ import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.HandlerReadsTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
 import LeanSVM.Verify.SignedEntryWithTest
+import LeanSVM.Verify.DslPassedTest
 import LeanSVM.Verify.CreateTokenHandlerTest
 import LeanSVM.Svm.CheckerCreateFixtures.Proofs
 import LeanSVM.Verify.Hygiene
@@ -71,7 +72,7 @@ theorem startEpoch_clears : Clears (Handler.entryPda TransactionHandlerSignedTes
       split
       · exact .inr (.inr ⟨signer, rfl, rfl⟩)
       · exact .inl rfl)
-    (fun _ _ _ => ⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, by show 40 + 72 * 3 ≤ 256; decide⟩)
+    (fun _ _ _ => ⟨by decide, Nat.le_of_ble_eq_true rfl, by decide, by show 40 + 72 * 3 ≤ 256; decide⟩)
     (fun _ _ _ _ => trivial) (by decide) (by decide)
     (fun _ now => TransactionHandlerSignedTest.safe now) (fun _ now => TransactionHandlerSignedTest.bounded now) _ _
 
@@ -127,6 +128,23 @@ example : Clears (Handler.signedEntry authority startEpoch tightRewards) := by c
 #guard_msgs (substring := true) in
 open TransactionHandlerSignedTest in
 example : Clears (Handler.signedClosesEntry authority startEpoch 0 3 tightRewards) := by calls_clear
+
+/-! A call that hands on the accounts after the declared ones: unsigned, signed, behind a row that takes them, and with
+the close of a record after it. -/
+
+example : Clears DslPassedTest.unsignedEntry := by calls_clear
+example : Clears DslPassedTest.signedForward := by calls_clear
+example : Clears DslPassedTest.signedUpTo := by calls_clear
+example : Clears DslPassedTest.entry := by calls_clear
+example : Clears DslPassedTest.signedClosesUpTo := by calls_clear
+
+/-- `forward` with a table for 18 accounts in all, and up to 17 further ones declared. -/
+def forward17 : BoundCpiSpecExt (Fin 4) UInt64 Unit := { DslPassedTest.forward with passed := some 17 }
+
+/-- error: certify: the size of the call `LeanSVM.Verify.CpiSafeTest.forward17` is not proved: -/
+#guard_msgs (substring := true) in
+open DslPassedTest in
+example : Clears (Handler.signedEntry authority.gate record forward17) := by calls_clear
 
 open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
 example : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) := by calls_clear

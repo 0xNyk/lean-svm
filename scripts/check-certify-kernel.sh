@@ -28,7 +28,7 @@ lake build lean-svm \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
-  LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest Examples.ClockReplay
+  LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.DslPassedTest Examples.ClockReplay
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -146,6 +146,10 @@ signed=LeanSVM.Verify.TransactionHandlerSignedTest
 passes "$signed" "$signed.startEpochEntry" certifiedElf_so
 # `Handler.signedClosesEntry`: a record is closed after the call.
 passes "$signed" "$signed.lastEpochEntry" certifiedElf_so
+# A call that hands on the accounts after the declared ones, unsigned and signed: loops up over a counted number of them.
+passed=LeanSVM.Verify.DslPassedTest
+passes "$passed" "$passed.unsignedEntry" certifiedElf_so
+passes "$passed" "$passed.signedForward" certifiedElf_so
 # The same program passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a

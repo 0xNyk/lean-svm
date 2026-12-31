@@ -1,7 +1,4 @@
-import LeanSVM.Compiler.CpiSafe
-import LeanSVM.Compiler.CpiPriv
-import LeanSVM.Verify.CpiInvokeClear
-import LeanSVM.Verify.CpiSafeSeeds
+import LeanSVM.Verify.CpiSafePassed
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.Hygiene
@@ -24,33 +21,6 @@ open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.MathSpecs
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Verify.DslCpiEffect LeanSVM.Verify.CpiSafeSeeds
 
-/-- The run from `s` is the same under the guard. -/
-def Same [GuardCode] (C : Clear) {α : Type} (act : SolanaM α) (s : SvmState) : Prop :=
-  act { s with cpiHandler := guardHandler C s.cpiHandler } = setHandler (guardHandler C s.cpiHandler) (act s)
-
-/-- An account of the input as a call reads it, by the runtime's record of it: the input has room for it and for
-what it may grow by, and its length now is at most that. -/
-structure InputAccount (s : SvmState) (a : AccountView) : Prop where
-  low : ACC_MEM_LO.toNat ≤ a.toNat
-  recorded : ∃ cs, cpiSlotAt s.callerSlots (a + ABI.accLamportsOffset) = some cs ∧
-    a.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64 ∧
-    (s.readU64 (a + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
-
-/-- The key and the owner of a recorded account lie in the input. -/
-theorem InputAccount.keys {s : SvmState} {a : AccountView} (account : InputAccount s a) :
-    KeyShown (AccountView.keyPtr a) ∧ KeyShown (AccountView.ownerPtr a) := by
-  obtain ⟨cs, _, room, _⟩ := account.recorded
-  have low := account.low
-  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have key : (AccountView.keyPtr a).toNat = a.toNat + 8 := by
-    change (a + 8).toNat = _
-    rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have owner : (AccountView.ownerPtr a).toNat = a.toNat + 40 := by
-    change (a + 40).toNat = _
-    rw [UInt64.toNat_add, show (40 : UInt64).toNat = 40 from rfl, Nat.mod_eq_of_lt (by omega)]
-  unfold KeyShown
-  omega
-
 /-- The account `a`'s length word is outside what a call may write of the account `b`. -/
 def Apart (s : SvmState) (a b : AccountView) : Prop :=
   ∀ cs, cpiSlotAt s.callerSlots (b + ABI.accLamportsOffset) = some cs →
@@ -68,16 +38,22 @@ structure Ready {ι : Type} (p : Query.Cursor ι) (entries : BoundEntries ι) (p
   program : InputAccount s (p.slot program)
   accounts : ∀ e ∈ entries.list, InputAccount s (p.slot e.1)
 
+/-- What a call that hands on the accounts after the parsed ones needs of them: not more than it takes, and in the
+input where the walk over them goes. -/
+def HandsOn {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Query.Cursor ι) (s : SvmState) : Prop :=
+  ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed) ∧
+    Further s p.rest.count.toNat p.rest.start
+
 /-- The stack bytes a declared call takes at most: the instruction data, a signer and the tables. -/
 def need {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Nat := spec.ixReserve.toNat + 160 + spec.reserve.toNat
 
-/-- The numbers of a specification, at the values of one call: the buffers hold what is written into them. -/
+/-- The numbers of a specification, at the values of one call: the buffers hold what is written into them, with the
+accounts that the call hands on. -/
 structure Sized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (v : α) (slot : UInt64) (new : β) : Prop where
-  declared : spec.passed = none
   dataAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve
   dataFits : (spec.data v slot new).byteLen ≤ spec.ixReserve.toNat
   aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve
-  fits : 40 + 72 * (spec.entries v slot new).list.length ≤ spec.reserve.toNat
+  fits : 40 + 72 * (spec.passed.elim 0 id + (spec.entries v slot new).list.length) ≤ spec.reserve.toNat
 
 /-! ## Steps that neither look at the handler nor change the runtime's record -/
 
@@ -310,36 +286,28 @@ theorem seen_of_spec {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < AC
   · rw [slotsAt] at h
     exact recorded cs h
 
-private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
-    {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s w : SvmState}
-    (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
-    (buf groups count : Ptr) (bufAt : buf.toNat + spec.ixReserve.toNat = s.stackSp.toNat)
+omit [GuardCode] in
+/-- What a declared call shows, its tables written from a state `v` over the stack of `w`. `more`: the accounts it hands
+on after the declared ones. -/
+private theorem call_seen {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {a : α} {slot : UInt64} {new : β}
+    {s w v u : SvmState} (sized : Sized spec a slot new)
+    (ready : Ready p (spec.entries a slot new) spec.progSlot (need spec) s)
+    {buf : Ptr} (bufAt : buf.toNat + spec.ixReserve.toNat = s.stackSp.toNat)
     (below : w.stackSp.toNat + spec.ixReserve.toNat ≤ s.stackSp.toNat)
-    (slotsKept : w.callerSlots = s.callerSlots)
-    (input : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a)
     (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat)
-    (seeds : SeedsKept w.stackSp w.mem groups count) :
-    Handler.callBody spec p v slot new buf groups count { w with cpiHandler := guardHandler C w.cpiHandler } =
-      setHandler (guardHandler C w.cpiHandler) (Handler.callBody spec p v slot new buf groups count w) := by
-  have shape : Handler.callBody spec p v slot new buf groups count =
-      invokeSigned spec.reserve (p.slot spec.progSlot) ⟨buf, (spec.data v slot new).len⟩
-        (toMetaEntries p (spec.entries v slot new).list) (toAccountViews p (spec.entries v slot new).list)
-        groups count := by
-    unfold Handler.callBody
-    rw [sized.declared]
-  rw [shape]
-  refine invokeSigned_guard _ _ _ _ _ _ _ w fun tables t u alloc wrote => covers _ _ ?_
-  have eq := (stackAlloc_ok_iff ..).mp alloc
-  obtain rfl : t = { w with stackSp := tables } := eq.2
-  obtain rfl : tables = w.stackSp - spec.reserve := eq.1.trans (by rw [sized.aligned])
+    {more : List AccountView} (accounts : ∀ x ∈ more, InputAccount s x) (few : more.length ≤ spec.passed.elim 0 id)
+    (input : SameInput s v) (slots : v.callerSlots = s.callerSlots) {call : CpiCallArgs}
+    (wire : CpiInvokeSpec v u call (p.slot spec.progSlot) ⟨buf, (spec.data a slot new).len⟩
+      (toMetaEntries p (spec.entries a slot new).list ++ more.map fun x => (x, 0, 0))
+      (toAccountViews p (spec.entries a slot new).list ++ more))
+    (at_ : call.ixPtr = w.stackSp - spec.reserve) (metasAt : u.readU64 (call.ixPtr + 8) = call.ixPtr + 40)
+    (metasNum : u.readU64 (call.ixPtr + 16) = UInt64.ofNat ((spec.entries a slot new).list.length + more.length))
+    (seeds : SeedsSeen cpiPriv u.mem call.seedsPtr call.seedsLen) : Seen cpiPriv u.mem (call.inv u) := by
   have cellTop : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
   have cellAcc : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
-  have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have gap : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
   have sStack := ready.stack
-  have wTop : w.stackSp.toNat ≤ stackCell.toNat := by omega
-  have room : StackRoom w spec.reserve.toNat := ⟨by omega, by omega⟩
   have low : ∀ a : Ptr, cpiPriv a → a.toNat < ACC_MEM_LO.toNat := cpiPriv_below_acc
-  have floorLow : STACK_MEM_LO.toNat ≤ AllocBound.frameTop callDepthCpi := by decide
   have stackVis : ∀ (q : Ptr) (n : Nat), AllocBound.frameTop callDepthCpi ≤ q.toNat → q.toNat + n ≤ stackCell.toNat →
       SpanVis cpiPriv q n := by
     intro q n high small off h no
@@ -349,82 +317,112 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
     · omega
     · have := cell.2.1
       omega
-  have tablesNat : (w.stackSp - spec.reserve).toNat = w.stackSp.toNat - spec.reserve.toNat :=
-    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega))
-  have dataLen : (spec.data v slot new).len.toNat = (spec.data v slot new).byteLen := by
+  have tablesNat : call.ixPtr.toNat = w.stackSp.toNat - spec.reserve.toNat := by
+    rw [at_]
+    exact UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega))
+  have dataLen : (spec.data a slot new).len.toNat = (spec.data a slot new).byteLen := by
     have := sized.dataFits
     have := spec.ixReserve.toNat_lt
-    rw [(spec.data v slot new).lenEq]
-    exact Nat.mod_eq_of_lt (by change (spec.data v slot new).byteLen < 2 ^ 64; omega)
-  have same : ∀ a : AccountView, InputAccount s a →
-      w.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) := by
-    intro a at_
-    obtain ⟨_, _, recorded, _⟩ := at_.recorded
-    have hlow := at_.low
-    have field : (a + ABI.accDataLenOffset).toNat = a.toNat + 80 :=
-      u64_add_ofNat_toNat_noWrap (k := 80) (by omega)
-    refine LeanSVM.Verify.MemBytes.readU64_congr fun k small => input _ ?_
-    have : (a + ABI.accDataLenOffset + UInt64.ofNat k).toNat = a.toNat + 80 + k := by
-      rw [u64_add_ofNat_toNat_noWrap (by omega), field]
-    omega
-  have inW : ∀ a : AccountView, InputAccount s a → InputAccount w a := fun a at_ => by
-    obtain ⟨cs, found, high, length⟩ := at_.recorded
-    exact ⟨at_.low, cs, slotsKept ▸ found, high, by rw [same a at_]; exact length⟩
-  have views : ∀ a ∈ toAccountViews p (spec.entries v slot new).list, InputAccount w a := by
-    intro a h
-    obtain ⟨e, inside, rfl⟩ := List.mem_map.1 h
-    exact inW _ (ready.accounts e inside)
-  have metas : ∀ e ∈ toMetaEntries p (spec.entries v slot new).list, InputAccount w e.1 := by
+    rw [(spec.data a slot new).lenEq]
+    exact Nat.mod_eq_of_lt (by change (spec.data a slot new).byteLen < 2 ^ 64; omega)
+  have views : ∀ x ∈ toAccountViews p (spec.entries a slot new).list ++ more, InputAccount v x := by
+    intro x h
+    rcases List.mem_append.1 h with declared | handed
+    · obtain ⟨e, inside, rfl⟩ := List.mem_map.1 declared
+      exact (ready.accounts e inside).of_same input slots
+    · exact (accounts x handed).of_same input slots
+  have metas : ∀ e ∈ toMetaEntries p (spec.entries a slot new).list ++ more.map fun x => (x, 0, 0),
+      InputAccount v e.1 := by
     intro m h
-    obtain ⟨e, inside, rfl⟩ := List.mem_map.1 h
-    exact inW _ (ready.accounts e inside)
-  have fit : 40 + 16 * (toMetaEntries p (spec.entries v slot new).list).length +
-      56 * (toAccountViews p (spec.entries v slot new).list).length ≤ spec.reserve.toNat := by
-    have := sized.fits
-    simp only [toMetaEntries, toAccountViews, List.length_map]
+    rcases List.mem_append.1 h with declared | handed
+    · obtain ⟨e, inside, rfl⟩ := List.mem_map.1 declared
+      exact (ready.accounts e inside).of_same input slots
+    · obtain ⟨x, inside, rfl⟩ := List.mem_map.1 handed
+      exact (accounts x inside).of_same input slots
+  have number : (toMetaEntries p (spec.entries a slot new).list ++
+      more.map fun x => (x, (0 : UInt8), (0 : UInt8))).length =
+      (spec.entries a slot new).list.length + more.length := by
+    simp [toMetaEntries]
+  have fit := sized.fits
+  have reserveLt := spec.reserve.toNat_lt
+  have at40 : (call.ixPtr + 40).toNat = call.ixPtr.toNat + 40 := by
+    have := w.stackSp.toNat_lt
+    exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+  refine seen_of_spec (s := v) low wire (metasPtr := call.ixPtr + 40) metasAt (by rw [number]; exact metasNum)
+    (by rw [number]; omega) (stackVis _ _ (by omega) (by rw [number]; omega)) (stackVis _ _ ?_ ?_)
+    (ready.program.of_same input slots) metas views (fun cs h => ready.recorded cs (slots ▸ h)) seeds
+  · change AllocBound.frameTop callDepthCpi ≤ buf.toNat
     omega
-  have spec' := (marshal_spec (gap := 0) (s := w) (u := u) (buf := w.stackSp - spec.reserve) (groups := groups)
-    (count := count) (program := p.slot spec.progSlot) (ix := ⟨buf, (spec.data v slot new).len⟩)
-    (entries := toMetaEntries p (spec.entries v slot new).list)
-    (views := toAccountViews p (spec.entries v slot new).list)
-    (by omega) room.2 (fun a h => by
-      obtain ⟨cs, _, high, _⟩ := (views a h).recorded
-      exact ⟨(views a h).low, by omega⟩) wrote).1
-  simp only [Nat.add_zero] at spec'
-  have header : u.readU64 (w.stackSp - spec.reserve + 8) = w.stackSp - spec.reserve + 40 ∧
-      u.readU64 (w.stackSp - spec.reserve + 16) =
-        UInt64.ofNat (toMetaEntries p (spec.entries v slot new).list).length := by
+  · change buf.toNat + (spec.data a slot new).len.toNat ≤ _
+    have := sized.dataFits
+    omega
+
+private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+    {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s w : SvmState}
+    (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
+    (further : HandsOn spec p s)
+    (buf groups count : Ptr) (bufAt : buf.toNat + spec.ixReserve.toNat = s.stackSp.toNat)
+    (below : w.stackSp.toNat + spec.ixReserve.toNat ≤ s.stackSp.toNat)
+    (slotsKept : w.callerSlots = s.callerSlots) (input : SameInput s w)
+    (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat)
+    (seeds : SeedsKept w.stackSp w.mem groups count) :
+    Same C (Handler.callBody spec p v slot new buf groups count) w := by
+  have cellTop : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
+  have sStack := ready.stack
+  have floorLow : STACK_MEM_LO.toNat ≤ AllocBound.frameTop callDepthCpi := by decide
+  have fits := sized.fits
+  have headers : ∀ e ∈ (spec.entries v slot new).list,
+      ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64 :=
+    fun e inside => ⟨(ready.accounts e inside).low, (ready.accounts e inside).high⟩
+  unfold Handler.callBody
+  cases passing : spec.passed with
+  | some max =>
+    simp only [passing, Option.elim_some, id_eq] at fits
+    obtain ⟨counted, rest⟩ := further max passing
+    have few : p.rest.count.toNat ≤ max ∧ p.rest.count.toNat ≤ 16 := by
+      have bound := UInt64.le_iff_toNat_le.1 counted
+      rw [UInt64.toNat_ofNat'] at bound
+      have := Nat.mod_le (min max maxPassed) (2 ^ 64)
+      have : maxPassed = 16 := rfl
+      omega
+    refine passedBody_same sized.aligned (by omega) ⟨by omega, by omega⟩ few headers (rest.of_same input slotsKept)
+      fun more t u call len accounts top slots same above wire at_ groupsAt countAt metasAt metasNum =>
+        covers _ _ (call_seen sized ready bufAt below spare (fun x inside => ?_) (by rw [passing, len]; exact few.1)
+          (input.trans same) (slots.trans slotsKept) wire at_ metasAt metasNum ?_)
+    · exact (accounts x inside).of_same (fun a h => (input a h).symm) slotsKept.symm
+    · rw [groupsAt, countAt]
+      exact seeds u.mem fun a high _ => (wire.above a (top ▸ high)).trans (above a high)
+  | none =>
+    refine invokeSigned_guard _ _ _ _ _ _ _ w fun tables t u alloc wrote => covers _ _ ?_
+    have eq := (stackAlloc_ok_iff ..).mp alloc
+    obtain rfl : t = { w with stackSp := tables } := eq.2
+    obtain rfl : tables = w.stackSp - spec.reserve := eq.1.trans (by rw [sized.aligned])
+    have tablesNat : (w.stackSp - spec.reserve).toNat = w.stackSp.toNat - spec.reserve.toNat :=
+      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega))
+    have wire := (marshal_spec (gap := 0) (s := w) (u := u) (buf := w.stackSp - spec.reserve) (groups := groups)
+      (count := count) (program := p.slot spec.progSlot) (ix := ⟨buf, (spec.data v slot new).len⟩)
+      (entries := toMetaEntries p (spec.entries v slot new).list)
+      (views := toAccountViews p (spec.entries v slot new).list)
+      (by simp only [toMetaEntries, toAccountViews, List.length_map]; omega) (by omega) (fun a h => by
+        obtain ⟨e, inside, rfl⟩ := List.mem_map.1 h
+        exact headers e inside) wrote).1
     obtain ⟨⟨⟩, v', _, run⟩ := (bind_ok_iff ..).mp wrote
     obtain ⟨⟨⟩, w', _, instr⟩ := (bind_ok_iff ..).mp run
-    have := room.2
-    obtain ⟨_, _, _, _, _, mp, num, _⟩ := LeanSVM.Verify.writeInstruction_ok_spec _ _ _ _ _ _ w' u (by
+    obtain ⟨_, _, _, _, _, metasAt, metasNum, _⟩ := LeanSVM.Verify.writeInstruction_ok_spec _ _ _ _ _ _ w' u (by
       have : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
       change (w.stackSp - spec.reserve).toNat + 40 ≤ 2 ^ 64
       omega) instr
-    exact ⟨mp, num⟩
-  have reserveLt := spec.reserve.toNat_lt
-  refine seen_of_spec (s := w) low spec' (metasPtr := w.stackSp - spec.reserve + 40) header.1 header.2 (by omega)
-    (stackVis _ _ ?_ ?_) (stackVis _ _ ?_ ?_) (inW _ ready.program) metas views (fun cs h => ?_)
-    (seeds u.mem fun a high _ => spec'.above a high)
-  · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
-      have := w.stackSp.toNat_lt
-      exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
-    omega
-  · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
-      have := w.stackSp.toNat_lt
-      exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
-    omega
-  · change AllocBound.frameTop callDepthCpi ≤ buf.toNat
-    omega
-  · change buf.toNat + (spec.data v slot new).len.toNat ≤ _
-    have := sized.dataFits
-    omega
-  · exact ready.recorded cs (slotsKept ▸ h)
+    refine call_seen (more := []) (w := w) sized ready bufAt below spare (fun _ h => nomatch h) (Nat.zero_le _) input
+      slotsKept (by
+        simp only [List.map_nil, List.append_nil]
+        exact wire) rfl metasAt
+      (by simpa only [toMetaEntries, List.length_map, List.length_nil, Nat.add_zero] using metasNum)
+      (seeds u.mem fun a high _ => wire.above a high)
 
 theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
-    (signer : Option (CallSigner ι)) (shown : SignerShown p signer) :
+    (further : HandsOn spec p s) (signer : Option (CallSigner ι)) (shown : SignerShown p signer) :
     (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
         stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
           (CallSigner.withOpt signer p fun groups count => Handler.callBody spec p v slot new buf groups count))
@@ -484,7 +482,7 @@ theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     omega
   cases signer with
   | none =>
-    refine call_guarded covers sized ready buf 0 0 (by omega) ?_ slots tInput ?_ (SeedsKept.none _ _ _)
+    refine call_guarded covers sized ready further buf 0 0 (by omega) ?_ slots tInput ?_ (SeedsKept.none _ _ _)
     · rw [sp]
       change buf.toNat + _ ≤ _
       omega
@@ -510,30 +508,48 @@ theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     have uNat : u'.stackSp.toNat = buf.toNat - signer.reserve.toNat := by
       rw [uSp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega)), tSp]
     have kept := signer_kept signer p (s := t') (t := u') (by omega) (by omega) shown run'
-    refine call_guarded covers sized ready buf _ 1 (by omega) (by omega)
+    refine call_guarded covers sized ready further buf _ 1 (by omega) (by omega)
       ((signer_write_quiet _ _).kept run' |>.2.trans slots) (fun a h => ?_) (by omega) kept
     exact (above a (by omega)).trans (tInput a h)
+
+/-- A call that hands on more accounts than it takes fails before it is made. -/
+private theorem too_many {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β}
+    {max : Nat} (many : ¬ p.rest.count ≤ UInt64.ofNat (min max maxPassed)) (signer : Option (CallSigner ι))
+    (s : SvmState) :
+    Same C (invokeBoundPassed spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot) (spec.data v slot new)
+      (spec.entries v slot new) signer p max spec.err) s := by
+  refine step (requireProgTarget_quiet _ _ _ _) s fun _ t _ => ?_
+  refine step (require_quiet _ _) t fun _ u passed => ?_
+  exact absurd (of_decide_eq_true ((require_ok_iff ..).mp passed).1) many
 
 theorem toAfter_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
+    (further : spec.passed ≠ none → Further s p.rest.count.toNat p.rest.start)
     (shown : SignerShown p (CallSigner.ofSeeds (spec.signer v slot new))) :
-    spec.toAfter v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
-      setHandler (guardHandler C s.cpiHandler) (spec.toAfter v slot new p s) := by
-  rw [Handler.toAfter_body_seeds spec p v slot new (by
-    intro max h; rw [sized.declared] at h; cases h)]
-  exact guarded covers sized ready _ shown
+    Same C (spec.toAfter v slot new p) s := by
+  by_cases counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed)
+  · rw [Handler.toAfter_body_seeds spec p v slot new counted]
+    exact guarded covers sized ready (fun max h => ⟨counted max h, further (by simp [h])⟩) _ shown
+  · obtain ⟨max, counted⟩ := Classical.not_forall.1 counted
+    obtain ⟨passing, many⟩ := Classical.not_imp.1 counted
+    simp only [BoundCpiSpecExt.toAfter, passing]
+    exact too_many many _ s
 
 theorem toAfterSigned_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {signer : PdaSigner ι} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β}
     {s : SvmState} (sized : Sized spec v slot new)
     (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
+    (further : spec.passed ≠ none → Further s p.rest.count.toNat p.rest.start)
     (shown : signer.toPdaSeeds.ptrsAbove p ACC_MEM_LO) :
-    spec.toAfterSigned signer v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
-      setHandler (guardHandler C s.cpiHandler) (spec.toAfterSigned signer v slot new p s) := by
-  rw [Handler.toAfterSigned_body spec signer p v slot new (by
-    intro max h; rw [sized.declared] at h; cases h)]
-  exact guarded covers sized ready _ shown
+    Same C (spec.toAfterSigned signer v slot new p) s := by
+  by_cases counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed)
+  · rw [Handler.toAfterSigned_body spec signer p v slot new counted]
+    exact guarded covers sized ready (fun max h => ⟨counted max h, further (by simp [h])⟩) _ shown
+  · obtain ⟨max, counted⟩ := Classical.not_forall.1 counted
+    obtain ⟨passing, many⟩ := Classical.not_imp.1 counted
+    simp only [BoundCpiSpecExt.toAfterSigned, passing]
+    exact too_many many _ s
 
 end LeanSVM.Verify.CpiSafeBound
 

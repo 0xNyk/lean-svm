@@ -27,10 +27,12 @@ open LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.Handler (getClockNow ClockNow)
 
-/-- What an entry leaves true up to its call, of all the parsed accounts. `stack`: only the clock was taken. -/
+/-- What an entry leaves true up to its call, of all the parsed accounts. `stack`: only the clock was taken. `further`:
+a walk over the accounts after them stays in the input. -/
 structure Standing (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop
     extends Accounts ((List.finRange n).map p.slot) s where
   stack : s.stackSp = top
+  further : Further s p.rest.count.toNat p.rest.start
 
 @[simp] theorem mem_slots {n : Nat} (p : Query.Cursor (Fin n)) (i : Fin n) : p.slot i ∈ (List.finRange n).map p.slot :=
   List.mem_map_of_mem (List.mem_finRange i)
@@ -53,54 +55,66 @@ theorem guardedAfter_pure [GuardCode] {C : Clear} {top : Ptr} {n : Nat} {p : Que
 
 /-! ## The accounts of the input -/
 
-/-- The layout depends only on the account input. -/
-theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
-    (above : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → t.mem a = s.mem a)
-    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) :
+/-- The bytes that say how the input is laid out: the two counts, and the header of each account. -/
+def Layout (specs : List SerializedAccSpec) (a : Ptr) : Prop :=
+  (ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat + 8) ∨
+  ((afterAccsPtr ACC_MEM_LO specs).toNat ≤ a.toNat ∧ a.toNat < (afterAccsPtr ACC_MEM_LO specs).toNat + 8) ∨
+  ∃ k, ∃ h : k < specs.length, (accPtr ACC_MEM_LO specs k).toNat ≤ a.toNat ∧
+    a.toNat < (accPtr ACC_MEM_LO specs k).toNat + 88 ∧
+    a.toNat < (accPtr ACC_MEM_LO specs k).toNat + (specs[k]'h).stride.toNat
+
+/-- The layout depends only on its own bytes. -/
+theorem valid_kept {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
+    (kept : ∀ a : Ptr, Layout specs a → t.mem a = s.mem a) (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) :
     ValidSerializedInput t ACC_MEM_LO specs ixLen := by
-  have at_ : ∀ (p : Ptr) (off : Nat), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + off < 2 ^ 64 →
-      t.mem (p + UInt64.ofNat off) = s.mem (p + UInt64.ofNat off) := fun p off low fits => by
-    refine above _ ?_
-    rw [u64_add_ofNat_toNat_noWrap fits]
-    omega
-  have byte : ∀ (p : Ptr) (off : UInt64), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + off.toNat < 2 ^ 64 →
-      t.readU8 (p + off) = s.readU8 (p + off) := fun p off low fits => by
-    have := at_ p off.toNat low fits
-    rwa [UInt64.ofNat_toNat] at this
-  have word : ∀ (p : Ptr), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + 8 ≤ 2 ^ 64 → t.readU64 p = s.readU64 p :=
-    fun p low fits => LeanSVM.Verify.MemBytes.readU64_congr fun i small => at_ p i low (by omega)
-  have part : ∀ (p : Ptr) (off : UInt64), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + off.toNat + 8 ≤ 2 ^ 64 →
-      t.readU64 (p + off) = s.readU64 (p + off) := fun p off low fits => by
+  let Span (p : Ptr) (n : Nat) : Prop :=
+    p.toNat + n < 2 ^ 64 ∧ ∀ a : Ptr, p.toNat ≤ a.toNat → a.toNat < p.toNat + n → Layout specs a
+  have at_ : ∀ (p : Ptr) (n off : Nat), Span p n → off < n →
+      t.mem (p + UInt64.ofNat off) = s.mem (p + UInt64.ofNat off) := fun p n off span inside => by
+    have := span.1
+    have eq : (p + UInt64.ofNat off).toNat = p.toNat + off := u64_add_ofNat_toNat_noWrap (by omega)
+    exact kept _ (span.2 _ (by omega) (by omega))
+  have byte : ∀ (p : Ptr) (n : Nat) (off : UInt64), Span p n → off.toNat < n →
+      t.readU8 (p + off) = s.readU8 (p + off) :=
+    fun p n off span inside => by
+      have := at_ p n off.toNat span inside
+      rwa [UInt64.ofNat_toNat] at this
+  have word : ∀ (p : Ptr), Span p 8 → t.readU64 p = s.readU64 p :=
+    fun p span => LeanSVM.Verify.MemBytes.readU64_congr fun i small => at_ p 8 i span small
+  have part : ∀ (p : Ptr) (n : Nat) (off : UInt64), Span p n → off.toNat + 8 ≤ n →
+      t.readU64 (p + off) = s.readU64 (p + off) := fun p n off span fits => by
+    have := span.1
     have eq : (p + off).toNat = p.toNat + off.toNat := by
       rw [UInt64.toNat_add]
       exact Nat.mod_eq_of_lt (by omega)
-    exact word _ (by omega) (by omega)
-  have key : ∀ (p : Ptr), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + 32 ≤ 2 ^ 64 → readPubkey t p = readPubkey s p := by
-    intro p low fits
-    have n8 : (8 : UInt64).toNat = 8 := rfl
-    have n16 : (16 : UInt64).toNat = 16 := rfl
-    have n24 : (24 : UInt64).toNat = 24 := rfl
+    exact word _ ⟨by omega, fun a lo hi => span.2 a (by omega) (by omega)⟩
+  have key : ∀ (p : Ptr) (n : Nat) (off : UInt64), Span p n → off.toNat + 32 ≤ n →
+      readPubkey t (p + off) = readPubkey s (p + off) := by
+    intro p n off span fits
+    have := span.1
+    have eq : (p + off).toNat = p.toNat + off.toNat := by
+      rw [UInt64.toNat_add]
+      exact Nat.mod_eq_of_lt (by omega)
+    have inner : Span (p + off) 32 := ⟨by omega, fun a lo hi => span.2 a (by omega) (by omega)⟩
     unfold readPubkey
-    rw [word p low (by omega), part p 8 low (by omega), part p 16 low (by omega), part p 24 low (by omega)]
+    rw [word _ ⟨by omega, fun a lo hi => inner.2 a lo (by omega)⟩, part _ 32 8 inner (by decide),
+      part _ 32 16 inner (by decide), part _ 32 24 inner (by decide)]
   have noWrap := valid.noWrap
-  have input := valid.aboveAccLo
   have afterAt := valid.accPtr_toNat (k := specs.length) (Nat.le_refl _)
+  have afterEq : (afterAccsPtr ACC_MEM_LO specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes specs := afterAt
   refine
     { aboveAccLo := valid.aboveAccLo
       noWrap := valid.noWrap
       lenLt64 := valid.lenLt64
-      numAccsEq := (word _ input (by omega)).trans valid.numAccsEq
+      numAccsEq := (word _ ⟨by decide, fun a lo hi => .inl ⟨lo, hi⟩⟩).trans valid.numAccsEq
       slotsValid := fun k h => ?_
-      ixLenEq := (word (afterAccsPtr ACC_MEM_LO specs) (by
-        unfold afterAccsPtr
-        omega) (by
-        unfold afterAccsPtr
-        unfold totalAccsBytes at noWrap
-        omega)).trans valid.ixLenEq }
+      ixLenEq := (word (afterAccsPtr ACC_MEM_LO specs)
+        ⟨by omega, fun a lo hi => .inr (.inl ⟨lo, hi⟩)⟩).trans valid.ixLenEq }
   have slot := valid.slotsValid k h
   have here := valid.accPtr_toNat (Nat.le_of_lt h)
   have total := accOffsetNat_add_stride_le_total h
-  have low : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO specs k).toNat := by omega
+  have header : ∀ n, n ≤ 88 → n ≤ (specs[k]'h).stride.toNat → Span (accPtr ACC_MEM_LO specs k) n := fun n few inside =>
+    ⟨by omega, fun a lo hi => .inr (.inr ⟨k, h, lo, by omega, by omega⟩)⟩
   unfold ValidAccSlot at slot ⊢
   cases dup : (specs[k]'h).isDup with
   | true =>
@@ -109,9 +123,7 @@ theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : Svm
       unfold SerializedAccSpec.stride
       rw [dup]
       rfl
-    have zero := byte _ 0 low (by
-      have : (0 : UInt64).toNat = 0 := rfl
-      omega)
+    have zero := byte _ 8 0 (header 8 (by decide) (by omega)) (by decide)
     rw [u64_add_0] at zero
     exact ⟨zero.trans slot.1, slot.2⟩
   | false =>
@@ -123,33 +135,28 @@ theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : Svm
       rw [dup]
       change _ ≤ (((specs[k]'h).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat
       omega
-    have room : (accPtr ACC_MEM_LO specs k).toNat + 88 ≤ 2 ^ 64 := by omega
-    have field : ∀ off : UInt64, off.toNat < 88 →
-        t.readU8 (accPtr ACC_MEM_LO specs k + off) = s.readU8 (accPtr ACC_MEM_LO specs k + off) :=
-      fun off small => byte _ off low (by omega)
-    have zero := byte _ 0 low (by
-      have : (0 : UInt64).toNat = 0 := rfl
-      omega)
+    have span := header 88 (Nat.le_refl _) wide
+    have zero := byte _ 88 0 span (by decide)
     rw [u64_add_0] at zero
-    have n8 : ABI.accKeyOffset.toNat = 8 := rfl
-    have n40 : ABI.accOwnerOffset.toNat = 40 := rfl
-    have n72 : ABI.accLamportsOffset.toNat = 72 := rfl
-    have n80 : ABI.accDataLenOffset.toNat = 80 := rfl
-    have sum : ∀ off : UInt64, off.toNat ≤ 56 →
-        (accPtr ACC_MEM_LO specs k + off).toNat = (accPtr ACC_MEM_LO specs k).toNat + off.toNat := fun off small => by
-      rw [UInt64.toNat_add]
-      exact Nat.mod_eq_of_lt (by omega)
-    have keyAt := sum ABI.accKeyOffset (by omega)
-    have ownerAt := sum ABI.accOwnerOffset (by omega)
-    refine ⟨zero.trans marker, (field _ (by decide)).trans signer, (field _ (by decide)).trans writable,
-      (field _ (by decide)).trans executable, ?_, ?_, ?_, ?_, fits⟩
-    · change readPubkey t (accPtr ACC_MEM_LO specs k + ABI.accKeyOffset) = _
-      exact (key _ (by omega) (by omega)).trans theKey
-    · change readPubkey t (accPtr ACC_MEM_LO specs k + ABI.accOwnerOffset) = _
-      exact (key _ (by omega) (by omega)).trans owner
-    · exact (part _ _ low (by omega)).trans lamports
-    · exact (part _ _ low (by omega)).trans len
+    exact ⟨zero.trans marker, (byte _ 88 _ span (by decide)).trans signer,
+      (byte _ 88 _ span (by decide)).trans writable, (byte _ 88 _ span (by decide)).trans executable,
+      (key _ 88 _ span (by decide)).trans theKey,
+      (key _ 88 _ span (by decide)).trans owner, (part _ 88 _ span (by decide)).trans lamports,
+      (part _ 88 _ span (by decide)).trans len, fits⟩
 
+/-- The layout depends only on the account input. -/
+theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
+    (above : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → t.mem a = s.mem a)
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) :
+    ValidSerializedInput t ACC_MEM_LO specs ixLen :=
+  valid_kept (fun a inside => above a (by
+    have after := valid.accPtr_toNat (k := specs.length) (Nat.le_refl _)
+    change (afterAccsPtr ACC_MEM_LO specs).toNat = _ at after
+    rcases inside with count | length | ⟨k, h, lo, _⟩
+    · exact count.1
+    · omega
+    · have := valid.accPtr_toNat (Nat.le_of_lt h)
+      omega)) valid
 
 private theorem offset_grows {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {i j : Nat} (less : i < j) (hj : j ≤ specs.length) :
@@ -233,6 +240,26 @@ theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : Sv
   · rw [len]
     exact Nat.le_add_right _ _
 
+/-- A walk over the accounts from position `j` on stays in the input. -/
+theorem parsed_further {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen)
+    (slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) :
+    ∀ k j, j + k = specs.length → Further s k (accPtr ACC_MEM_LO specs j)
+  | 0, _, _ => trivial
+  | k + 1, j, len => by
+    have h : j < specs.length := by omega
+    have at_ := valid.accPtr_toNat (Nat.le_of_lt h)
+    refine ⟨by omega, fun marked => ⟨(parsed_account valid h ?_ slots).1, fun next run => ?_⟩⟩
+    · cases dup : (specs[j]'h).isDup with
+      | false => simp [dupAt, h, dup]
+      | true =>
+        have slot := valid.slotsValid j h
+        unfold ValidAccSlot at slot
+        simp only [dup, ↓reduceIte] at slot
+        exact absurd (slot.1.symm.trans marked) slot.2
+    · obtain ⟨same, _⟩ := SvmStep.ok.inj ((valid.nextCursor_at h).symm.trans run)
+      exact same ▸ parsed_further valid slots k (j + 1) (by omega)
+
 /-- Two parsed accounts that are not duplicates lie apart: each with its room to grow. -/
 private theorem parsed_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {i j : Nat} (hi : i < specs.length)
@@ -267,20 +294,28 @@ private theorem parsed_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {
     have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less (Nat.le_of_lt hj)
     omega
 
-/-- A word of an account's header is outside every account's data. -/
-private theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
-    (hj : j < specs.length) (wide : 88 ≤ (specs[i]'hi).stride.toNat) {len off : Nat}
-    (inside : 88 + len ≤ (specs[j]'hj).stride.toNat) (fits : off + 8 ≤ len) :
-    ACC_MEM_LO.toNat + 8 + accOffsetNat specs i + 88 ≤ ACC_MEM_LO.toNat + 8 + accOffsetNat specs j + 88 + off ∨
-      ACC_MEM_LO.toNat + 8 + accOffsetNat specs j + 88 + off + 8 ≤ ACC_MEM_LO.toNat + 8 + accOffsetNat specs i + 80 := by
-  rcases Nat.lt_trichotomy i j with less | rfl | more
-  · have step := accOffsetNat_succ hi
-    have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less (Nat.le_of_lt hj)
-    omega
+/-- A word of an account's data is outside the bytes that say how the input is laid out. -/
+private theorem layout_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {j : Nat} (hj : j < specs.length) {len off : Nat}
+    (inside : 88 + len ≤ (specs[j]'hj).stride.toNat) (fits : off + 8 ≤ len) {a : Ptr} (layout : Layout specs a) :
+    a.toNat < (accPtr ACC_MEM_LO specs j).toNat + 88 + off ∨
+      (accPtr ACC_MEM_LO specs j).toNat + 88 + off + 8 ≤ a.toNat := by
+  have mine := valid.accPtr_toNat (Nat.le_of_lt hj)
+  have after := valid.accPtr_toNat (k := specs.length) (Nat.le_refl _)
+  change (afterAccsPtr ACC_MEM_LO specs).toNat = _ at after
+  have step := accOffsetNat_succ hj
+  rcases layout with count | length | ⟨i, hi, lo, header, own⟩
   · omega
-  · have step := accOffsetNat_succ hj
-    have := accOffsetNat_mono (accs := specs) (i := j + 1) (j := i) more (Nat.le_of_lt hi)
+  · have := accOffsetNat_mono (accs := specs) (i := j + 1) (j := specs.length) hj (Nat.le_refl _)
     omega
+  · have other := valid.accPtr_toNat (Nat.le_of_lt hi)
+    rcases Nat.lt_trichotomy i j with less | rfl | more
+    · have := accOffsetNat_succ hi
+      have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less (Nat.le_of_lt hj)
+      omega
+    · omega
+    · have := accOffsetNat_mono (accs := specs) (i := j + 1) (j := i) more (Nat.le_of_lt hi)
+      omega
 
 /-! ## The writes -/
 
@@ -552,75 +587,57 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
       have standing : Standing top p (writeWordsN k ps fs w) := by
         have only := wordsN_only_mem k ps fs w
         have stackKept : (writeWordsN k ps fs w).stackSp = w.stackSp := by rw [only]
-        have slotsKept : (writeWordsN k ps fs w).callerSlots = w.callerSlots := by rw [only]
-        have all : (∀ i, InputAccount (writeWordsN k ps fs w) (p.slot i)) ∧
-            ∀ i j, p.slot i = p.slot j ∨ Apart (writeWordsN k ps fs w) (p.slot i) (p.slot j) := by
-          refine ⟨fun i => ?_, fun i j => ?_⟩
-          rotate_left
-          · have hi : i.val < specs.length := by omega
-            have hj : j.val < specs.length := by omega
-            have slotI : p.slot i = accPtr ACC_MEM_LO specs i.val := by
-              subst cursor
-              rfl
-            have slotJ : p.slot j = accPtr ACC_MEM_LO specs j.val := by
-              subst cursor
-              rfl
-            rw [slotI, slotJ]
-            exact parsed_apart validW hi hj (fresh i) (fresh j) (slotsKept.trans slotsW)
-          have here : i.val < specs.length := by omega
-          obtain ⟨account, length, wide⟩ := parsed_account validW here (fresh i) slotsW
-          have slotAt : p.slot i = accPtr ACC_MEM_LO specs i.val := by
-            subst cursor
-            rfl
-          rw [slotAt]
-          have same : (writeWordsN k ps fs w).readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) =
-              w.readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) := by
-            refine LeanSVM.Verify.MemBytes.readU64_congr fun b bSmall => wordsN_outside _ _ _ _ _ fun t f inside => ?_
-            have targetHere : (h.targets t).val < specs.length := by omega
-            obtain ⟨_, targetLength, targetWide⟩ := parsed_account validW targetHere (fresh _) slotsW
-            have fits : f.1.toNat + 8 ≤ (specs[(h.targets t).val]'targetHere).dataLen.toNat := by
-              have := (fit t).2.2 f inside
-              change f.1.toNat + 8 ≤ (bytes w _ _).size at this
-              rw [bytes_size] at this
-              change f.1.toNat + 8 ≤
-                (w.readU64 (accPtr ACC_MEM_LO specs (h.targets t).val + ABI.accDataLenOffset)).toNat at this
-              rwa [targetLength] at this
-            have noWrap := validW.noWrap
-            have total := accOffsetNat_add_stride_le_total targetHere
-            have totalHere := accOffsetNat_add_stride_le_total here
-            have targetAt := validW.accPtr_toNat (Nat.le_of_lt targetHere)
-            have selfAt := validW.accPtr_toNat (Nat.le_of_lt here)
-            have n88 : ABI.accDataOffset.toNat = 88 := rfl
-            have n80 : ABI.accDataLenOffset.toNat = 80 := rfl
-            have dataAt : (AccountView.dataPtr (p.slot (h.targets t)) + f.1).toNat =
-                ACC_MEM_LO.toNat + 8 + accOffsetNat specs (h.targets t).val + 88 + f.1.toNat := by
-              have slot : p.slot (h.targets t) = accPtr ACC_MEM_LO specs (h.targets t).val := by
-                subst cursor
-                rfl
-              rw [slot]
-              unfold AccountView.dataPtr
-              rw [UInt64.toNat_add, UInt64.toNat_add, targetAt, n88, Nat.mod_eq_of_lt (by omega),
-                Nat.mod_eq_of_lt (by omega)]
-            have byteAt : (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset + UInt64.ofNat b).toNat =
-                ACC_MEM_LO.toNat + 8 + accOffsetNat specs i.val + 80 + b := by
-              rw [u64_add_ofNat_toNat_noWrap (by rw [UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]; omega),
-                UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]
-            subst ptrs
-            have apart := header_apart here targetHere (by omega) (len := (specs[(h.targets t).val]'targetHere).dataLen.toNat)
-              (off := f.1.toNat) (by omega) fits
-            dsimp only
-            rw [dataAt, byteAt]
-            omega
-          obtain ⟨low, cs, found, high, current⟩ := account
-          exact ⟨low, cs, slotsKept ▸ found, high, by rw [same]; exact current⟩
-        refine ⟨⟨fun cs inside => ?_, fun a inside => ?_, fun a ha b hb => ?_⟩, stackKept.trans stack⟩
-        · rw [slotsKept, slotsW] at inside
+        have slotsKept : (writeWordsN k ps fs w).callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := by
+          rw [only]
+          exact slotsW
+        have slot (i : Fin n) : p.slot i = accPtr ACC_MEM_LO specs i.val := by
+          subst cursor
+          rfl
+        have validT : ValidSerializedInput (writeWordsN k ps fs w) ACC_MEM_LO specs ixLen := by
+          refine valid_kept (fun a inside => wordsN_outside _ _ _ _ _ fun t f member => ?_) validW
+          have here : (h.targets t).val < specs.length := by omega
+          obtain ⟨_, length, wide⟩ := parsed_account validW here (fresh _) slotsW
+          have fits : f.1.toNat + 8 ≤ (specs[(h.targets t).val]'here).dataLen.toNat := by
+            have := (fit t).2.2 f member
+            change f.1.toNat + 8 ≤ (bytes w _ _).size at this
+            rw [bytes_size] at this
+            change f.1.toNat + 8 ≤
+              (w.readU64 (accPtr ACC_MEM_LO specs (h.targets t).val + ABI.accDataLenOffset)).toNat at this
+            rwa [length] at this
+          have noWrap := validW.noWrap
+          have total := accOffsetNat_add_stride_le_total here
+          have at_ := validW.accPtr_toNat (Nat.le_of_lt here)
+          have n88 : ABI.accDataOffset.toNat = 88 := rfl
+          have dataAt : (AccountView.dataPtr (p.slot (h.targets t)) + f.1).toNat =
+              (accPtr ACC_MEM_LO specs (h.targets t).val).toNat + 88 + f.1.toNat := by
+            rw [slot]
+            unfold AccountView.dataPtr
+            rw [UInt64.toNat_add, UInt64.toNat_add, n88, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+          have apart := layout_apart validW here (len := (specs[(h.targets t).val]'here).dataLen.toNat)
+            (off := f.1.toNat) (by omega) fits inside
+          subst ptrs
+          dsimp only
+          rw [dataAt]
+          omega
+        have rest : p.rest.count.toNat = specs.length - n ∧ p.rest.start = accPtr ACC_MEM_LO specs n := by
+          have small := validW.lenLt64
+          subst cursor
+          refine ⟨?_, rfl⟩
+          change (UInt64.ofNat specs.length - UInt64.ofNat n).toNat = _
+          rw [← UInt64.ofNat_sub count]
+          exact Nat.mod_eq_of_lt (by omega)
+        refine ⟨⟨fun cs inside => ?_, fun a inside => ?_, fun a ha b hb => ?_⟩, stackKept.trans stack, ?_⟩
+        · rw [slotsKept] at inside
           exact slot_of_valid validW cs inside
         · obtain ⟨i, -, rfl⟩ := List.mem_map.1 inside
-          exact all.1 i
+          rw [slot]
+          exact (parsed_account validT (by omega) (fresh i) slotsKept).1
         · obtain ⟨i, -, rfl⟩ := List.mem_map.1 ha
           obtain ⟨j, -, rfl⟩ := List.mem_map.1 hb
-          exact all.2 i j
+          rw [slot, slot]
+          exact parsed_apart validW (by omega) (by omega) (fresh i) (fresh j) slotsKept
+        · rw [rest.1, rest.2]
+          exact parsed_further validT slotsKept _ _ (by omega)
       subst guarded
       have keptHandler : (writeWordsN k ps fs w).cpiHandler = w.cpiHandler := by
         rw [wordsN_only_mem k ps fs w]
@@ -730,9 +747,9 @@ theorem declared_guarded {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPr
   · rw [none]
     rfl
   · rw [call]
-    exact toAfter_guarded covers (sized a slot new) ready shown
+    exact toAfter_guarded covers (sized a slot new) ready (fun _ => standing.further) shown
   · rw [call]
-    exact toAfterSigned_guarded covers (sized a slot new) ready (signerShown with_ same)
+    exact toAfterSigned_guarded covers (sized a slot new) ready (fun _ => standing.further) (signerShown with_ same)
 
 /-- One call of a declared specification, the step a handler's `after` names. -/
 theorem toAfter_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
@@ -743,7 +760,7 @@ theorem toAfter_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen c
     GuardedAfter C top p (spec.toAfter a slot new p) := by
   intro s standing
   refine toAfter_guarded covers sized ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩
-    shown <;> rw [standing.stack] <;> omega
+    (fun _ => standing.further) shown <;> rw [standing.stack] <;> omega
 
 theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {signer : PdaSigner (Fin n)} {a : α}
@@ -753,7 +770,8 @@ theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, 
     GuardedAfter C top p (spec.toAfterSigned signer a slot new p) := by
   intro s standing
   refine toAfterSigned_guarded covers sized
-    ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩ shown <;>
+    ⟨?_, ?_, standing.slots, standing.account _, fun e _ => standing.account _⟩
+    (fun _ => standing.further) shown <;>
     rw [standing.stack] <;> omega
 
 /-- A call written out as `invokeBoundExt` over accounts `q` that are among the handler's, as a hand-written `after`
@@ -791,7 +809,8 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
     simp only [Handler.callBody, spec, invokeBody_eq_invokeSigned]
   rw [body]
   exact guarded covers (spec := spec) (p := q) (v := ()) (slot := 0) (new := ())
-    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer (shown fun i => (account i).keys)
+    ⟨dataAligned, dataFits, aligned, (Nat.zero_add _).symm ▸ fits⟩ ready (fun _ no => nomatch no) signer
+    (shown fun i => (account i).keys)
 
 /-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
 specification. -/
