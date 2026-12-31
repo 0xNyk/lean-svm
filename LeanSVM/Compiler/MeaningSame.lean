@@ -195,6 +195,12 @@ dsimproc_decl widen32 (UInt32.toUInt64 _) := fun e => do
   let some v ← getUInt32Value? e.appArg! | return .continue
   return .done (toExpr v.toUInt64)
 
+/-- The smaller of two number literals: compiled code has the result, as of the limit of a call's further accounts. -/
+dsimproc_decl minNat (min (_ : Nat) _) := fun e => do
+  let some a ← getNatValue? e.appFn!.appArg! | return .continue
+  let some b ← getNatValue? e.appArg! | return .continue
+  return .done (toExpr (min a b))
+
 /-- Two literals of the same width. -/
 private def literals? (a b : Expr) : MetaM (Option (Nat × Nat)) := do
   let value (e : Expr) : MetaM (Option (Nat × Nat)) := do
@@ -4870,7 +4876,7 @@ elab_rules : tactic
       UInt16.reduceAnd, UInt16.reduceOr, UInt16.reduceXor, UInt16.reduceShiftLeft, UInt16.reduceShiftRight,
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
-      derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
+      derivedBeq, literalEq, literalLt, literalLe, minNat, widen8, widen16, widen32,
       UInt64.sub_self, zeroSubEqZero64, subAddAddCancel64, subAddAddCancelLeft64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
