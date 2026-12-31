@@ -7,6 +7,8 @@ import LeanSVM.Verify.HandlerReadsTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
 import LeanSVM.Verify.SignedEntryWithTest
 import LeanSVM.Verify.DslPassedTest
+import LeanSVM.Verify.PassedWalkTest
+import LeanSVM.Svm.CheckerHandlerFixtures.Program
 import LeanSVM.Verify.CreateTokenHandlerTest
 import LeanSVM.Svm.CheckerCreateFixtures.Proofs
 import LeanSVM.Verify.Hygiene
@@ -82,6 +84,22 @@ theorem changeVote_clears : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRe
     (fun _ now => by dsl_safe DslPdaStoredBumpTest.changeVote now)
     (fun _ now => by dsl_bounded DslPdaStoredBumpTest.changeVote now)
     (fun _ _ _ _ _ _ _ _ _ => guardedAfter_pure) _ _
+
+/-! The entry that asks another program, and a walk over the accounts, which makes no call. -/
+
+open LeanSVM.Svm.CheckerHandlerFixtures.Program in
+example : Clears askEntry := by calls_clear
+
+/-- `ask` with one byte less than its data in the buffer. -/
+def tightAsk (now : UInt64) : AskHandler 0 1 (Fin 3) 1 Unit Unit UInt64 Unit :=
+  { LeanSVM.Svm.CheckerHandlerFixtures.Program.ask now with
+    call := { (LeanSVM.Svm.CheckerHandlerFixtures.Program.ask 0).call with ixReserve := 0 } }
+
+/-- error: certify: the size of the call of `LeanSVM.Verify.CpiSafeTest.tightAsk` is not proved: -/
+#guard_msgs (substring := true) in
+example : Clears (AskHandler.entry tightAsk getClockSlot) := by calls_clear
+
+example : Clears (PassedWalk.Test.sum.entry getClockSlot) := by calls_clear
 
 open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
 theorem guestBook_clears : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) :=

@@ -568,17 +568,6 @@ theorem signedEntry_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen c
 
 /-! ## A close behind the calls -/
 
-/-- Steps without a call, after a step that runs the same under the guard. -/
-theorem guardedAfter_then {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)} {step next : SolanaM Unit}
-    (first : GuardedAfter C top p step) (blind : Blind next) : GuardedAfter C top p (step >>= fun _ => next) :=
-  fun s standing => by
-    change SolanaM.bind step _ _ = setHandler _ (SolanaM.bind step _ s)
-    unfold SolanaM.bind
-    rw [first s standing]
-    cases step s with
-    | ok a t => exact blind _ t
-    | err c t => rfl
-
 /-- `closeTo`, the step that `Handler.closes` adds behind `after`, makes no call. -/
 theorem closeTo_blind (target dest : AccountView) : Blind (closeTo target dest) := by
   have lamports : ∀ a, Blind (AccountView.lamports a) := fun _ _ _ => rfl

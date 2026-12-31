@@ -4,6 +4,7 @@
   that form of call. A lemma tagged `@[calls_clear_lemma]` is tried first.
 -/
 import LeanSVM.Verify.CpiSafeAttr
+import LeanSVM.Verify.CpiSafeAsk
 import LeanSVM.Verify.CpiSafeCreate
 import LeanSVM.Verify.CpiSafeSpl
 import LeanSVM.Verify.CpiSafeDispatch
@@ -162,7 +163,7 @@ private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : Tact
       repeat (refine Fin.cases ⟨_, rfl⟩ ?_)
       exact fun i => i.elim0)) what
   else if name == ``Bind.bind && (step'.appArg!.find? (·.isConstOf ``LeanSVM.Verify.Handler.closeTo)).isSome then
-    let left ← run goal `(tactic| refine LeanSVM.Verify.CpiSafePda.guardedAfter_then ?_
+    let left ← run goal `(tactic| refine LeanSVM.Verify.CpiSafeEntry.guardedAfter_then ?_
       (LeanSVM.Verify.CpiSafePda.closeTo_blind _ _))
     match left with
     | [first] => after operation first (fuel - 1)
@@ -225,6 +226,41 @@ private def signedEntry (goal : MVarId) (h call : Expr) (names : List Name) (tac
     premise bounded h names false
     let sized ← sized
     closeWith size `(tactic| exact fun _ _ _ => $sized) m!"the size of the call `{nameOf call}`"
+  | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
+
+/-- `AskHandler.entry`: `safe` and `bounded` are asked of its part up to the call, `sized` and `shown` of the call, and
+`calm` proves that what it reads after the call makes no other. -/
+private def askEntry (goal : MVarId) (h : Expr) : TacticM Unit := do
+  let (front, call) ← withLocalDeclD `now (mkConst ``UInt64) fun now => do
+    -- The fields as they are written: `simp` would take the queries in them apart.
+    let written ← whnf (mkApp h now).headBeta
+    let field (e : Expr) : TacticM TransformStep := do
+      let some info ← e.getAppFn.constName?.bindM getProjectionFnInfo? | return .continue
+      unless info.ctorName == ``LeanSVM.Verify.AskHandler.mk && e.getAppNumArgs > info.numParams do return .continue
+      return .done (written.getAppArgs[info.numParams + info.i]!.beta e.getAppArgs[info.numParams + 1:])
+    let some front ← unfoldDefinition? (← mkAppM ``LeanSVM.Verify.AskHandler.toHandler #[written]) | failure
+    let call ← Core.transform (← mkAppM ``LeanSVM.Verify.AskHandler.call #[written]) field
+    if call.containsFVar now.fvarId! then
+      throwError "certify: `{nameOf h}`: the call depends on the slot:{indentExpr call}"
+    return (← mkLambdaFVars #[now] (← Core.transform front field), call)
+  -- `dsl_safe` and `dsl_bounded` unfold the handler by its name. The part up to the call gets a local one.
+  let premise (goal : MVarId) (safe : Bool) : TacticM Unit := do
+    let (_, goal) ← (← goal.define `front (← inferType front) front).intro1P
+    let (_, goal) ← goal.introN 1 [`now]
+    closeWith goal
+      (if safe then `(tactic| (open $(mkIdent `LeanSVM.Verify):ident in dsl_safe $(mkIdent `front) $(mkIdent `now)))
+       else `(tactic| (open $(mkIdent `LeanSVM.Verify):ident in dsl_bounded $(mkIdent `front) $(mkIdent `now))))
+      m!"`{if safe then "Safe" else "Bounded"}` of `{nameOf h}` up to its call"
+  match ← run goal do
+      `(tactic| refine LeanSVM.Verify.CpiSafeAsk.entry_runsSame $(← clearC) (fun _ _ _ h => h) _
+        $(← Term.exprToSyntax call) (fun _ => rfl) (by decide) (by decide) ?_ ?_ ?_ ?_ ?_ _) with
+  | [safe, bounded, size, shown, reads] =>
+    premise safe true
+    premise bounded false
+    let sized ← sized
+    closeWith size `(tactic| exact fun _ _ _ => $sized) m!"the size of the call of `{nameOf h}`"
+    closeWith shown `(tactic| exact fun _ _ _ _ => trivial) m!"the signer of the call of `{nameOf h}`"
+    closeWith reads `(tactic| (intros; calm)) m!"no call after the one of `{nameOf h}`"
   | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
 
 /-- The applications of `name` in `e`, in the order they are written. -/
@@ -394,6 +430,8 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
       let gateSafe ← gateSafe
       `(tactic| refine LeanSVM.Verify.CpiSafePda.signedClosesEntry_runsSame $C $covers _ (by $gateSafe:tactic) _ _ _ _ _
         (by decide) (by decide) ?_ ?_ ?_ _ _ _)
+  | ``LeanSVM.Verify.AskHandler.entry =>
+    askEntry goal args[args.size - 3]!
   | ``LeanSVM.Verify.Handler.createEntry =>
     let [safe, bounded] ← run goal
         `(tactic| refine LeanSVM.Verify.CpiSafeCreate.createEntry_runsSame $C $covers _ _ (by decide) ?_ ?_
@@ -409,12 +447,18 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     premise safe h [`signer, `now] true
     premise bounded h [`signer, `now] false
   | _ =>
-    -- A dispatch written by hand: the byte read, then its `if` chain.
-    if let some [same] ← observing? (run goal
-        `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.byteDispatch_runsSame ?_ _ _ _)) then
-      let (_, same) ← same.intro `kind
-      entry same (fuel - 1)
+    -- An unrolled entry is replaced by the entry it was proved equal to, before its own code is looked at.
+    if let (spec, some proof) ← unverified e then
+      let goal ← goal.replaceTargetEq (mkApp type.appFn! spec) (← mkCongrArg type.appFn! proof)
+      entry goal (fuel - 1)
       return
+    -- A dispatch written by hand: the byte read, then its `if` chain.
+    if e.isLambda then
+      if let some [same] ← observing? (run goal
+          `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.byteDispatch_runsSame ?_ _ _ _)) then
+        let (_, same) ← same.intro `kind
+        entry same (fuel - 1)
+        return
     if e.isLambda && e.bindingBody!.isAppOfArity ``ite 5 then
       for branch in ← run goal `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.ite_runsSame ?_ ?_) do
         entry branch (fuel - 1)
@@ -422,17 +466,12 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     if e.isLambda && e.bindingBody!.getAppFn.isConstOf ``LeanSVM.SolanaM.fail then
       closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeDispatch.fail_runsSame _) m!"an instruction that fails"
       return
-    -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
-    let (spec, proof) ← unverified e
-    if let some proof := proof then
-      let goal ← goal.replaceTargetEq (mkApp type.appFn! spec) (← mkCongrArg type.appFn! proof)
-      entry goal (fuel - 1)
-    else
-      let some value ← unfoldDefinition? e
-        | throwError "certify: a call to another program is not shown to read only memory the program may show: \
-            no theorem for this entry:{indentExpr e}"
-      let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
-      entry goal (fuel - 1)
+    -- A definition of the program: unfold it.
+    let some value ← unfoldDefinition? e
+      | throwError "certify: a call to another program is not shown to read only memory the program may show: \
+          no theorem for this entry:{indentExpr e}"
+    let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
+    entry goal (fuel - 1)
 
 elab "calls_entry" : tactic => do
   let goal ← getMainGoal

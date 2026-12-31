@@ -495,36 +495,43 @@ theorem now_run {s : SvmState} {sp : Ptr} (top : s.stackSp = sp) (zero : ((sp - 
 
 /-! ## The entry -/
 
-/-- A guarded step, then one that does not look at the handler. -/
-private theorem then_blind [GuardCode] {C : Clear} {α β : Type} {act : SolanaM α} {next : α → SolanaM β}
-    {s : SvmState}
-    (first : act { s with cpiHandler := guardHandler C s.cpiHandler } =
-      setHandler (guardHandler C s.cpiHandler) (act s)) (rest : ∀ a, Blind (next a)) :
-    (act >>= next) { s with cpiHandler := guardHandler C s.cpiHandler } =
-      setHandler (guardHandler C s.cpiHandler) ((act >>= next) s) := by
-  change SolanaM.bind act next _ = setHandler _ (SolanaM.bind act next s)
+/-- Steps without a call, after a step that runs the same under the guard. -/
+theorem guardedAfter_then [GuardCode] {C : Clear} {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)}
+    {step next : SolanaM Unit} (first : GuardedAfter C top p step) (blind : Blind next) :
+    GuardedAfter C top p (step >>= fun _ => next) := fun s standing => by
+  change SolanaM.bind step _ _ = setHandler _ (SolanaM.bind step _ s)
   unfold SolanaM.bind
-  rw [first]
-  cases act s with
-  | ok a t => exact rest a _ t
+  rw [first s standing]
+  cases step s with
+  | ok a t => exact blind _ t
   | err c t => rfl
 
 private theorem emit_blind (e : Event) : Blind e.emit := fun _ _ => rfl
 
+/-- What the entries share: the reads, the checks and the writes of `h`, then `rest`. -/
+def front {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) len α β) (rest : α → UInt64 → β → SolanaM Unit)
+    (clock : SolanaM UInt64) (p : Query.Cursor (Fin n)) : SolanaM Unit := do
+  SolanaM.require (p.ix.len >= len) Err.invalidInstructionData
+  let a ← h.toUpdateN.read.run p
+  let slot ← clock
+  let b ← (h.compute a slot).run
+  emitTargets k h.targets (fun i => h.fields i a slot b) p (rest a slot b)
+
 /-- **The body of a handler**, from any state in which the input is laid out, the record is the input's and the
-stack is at `top`: it runs the same under the guard, if its `after` does. -/
-theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt64} {α β : Type}
-    (h : Handler k (Fin n) len α β) (safe : h.toUpdateN.Safe) (bounded : h.toUpdateN.Bounded)
-    {specs : List SerializedAccSpec} {ixLen : UInt64} {w : SvmState} {g : LeanSVM.Compiler.StackHostFree.Handler}
+stack is at `top`: it runs the same under the guard, if what follows its writes does. -/
+theorem front_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt64} {α β : Type}
+    (h : Handler k (Fin n) len α β) (rest : α → UInt64 → β → SolanaM Unit)
+    (safe : h.toUpdateN.Safe) (bounded : h.toUpdateN.Bounded) {specs : List SerializedAccSpec} {ixLen : UInt64}
+    {w : SvmState} {g : LeanSVM.Compiler.StackHostFree.Handler}
     (validW : ValidSerializedInput w ACC_MEM_LO specs ixLen)
     (slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) (stack : w.stackSp = top)
-    (count : n ≤ specs.length) (fresh : ∀ i : Fin n, dupAt specs i.val = false) (guarded : guardHandler C w.cpiHandler = g)
-    (now : UInt64) (after : ∀ a new, GuardedAfter C top (parsedCursor specs ixLen n)
-      (h.after a now new (parsedCursor specs ixLen n))) :
-    h.run (pure now) (parsedCursor specs ixLen n) { w with cpiHandler := g } =
-      setHandler g (h.run (pure now) (parsedCursor specs ixLen n) w) := by
+    (count : n ≤ specs.length) (fresh : ∀ i : Fin n, dupAt specs i.val = false)
+    (guarded : guardHandler C w.cpiHandler = g)
+    (now : UInt64) (after : ∀ a new, GuardedAfter C top (parsedCursor specs ixLen n) (rest a now new)) :
+    front h rest (pure now) (parsedCursor specs ixLen n) { w with cpiHandler := g } =
+      setHandler g (front h rest (pure now) (parsedCursor specs ixLen n) w) := by
   generalize cursor : parsedCursor specs ixLen n = p at after ⊢
-  unfold Handler.run
+  unfold front
   by_cases long : p.ix.len >= len
   case neg =>
     change (SolanaM.require _ _ >>= _) _ = setHandler g ((SolanaM.require _ _ >>= _) w)
@@ -644,48 +651,76 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
       have step := after a new _ standing
       unfold Same at step
       rw [keptHandler] at step
-      have whole := then_blind (C := C) (s := writeWordsN k ps fs w)
-        (next := fun _ => (h.event a now new).emit) (act := h.after a now new p)
-        (by rw [keptHandler]; exact step) (fun _ => emit_blind _)
-      rw [keptHandler] at whole
-      exact whole
+      exact step
 
-/-- **The entry, for any form of call.** `safe` and `bounded` are the handler's own, as `TransactionHandler.ran`
-takes them: its writes lie in its accounts' data, and its reads lie in the accounts. -/
-theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
-    (h : UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
+/-- `front_runsSame` for a `Handler`: what follows its writes is its `after`, and then the event. -/
+theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt64} {α β : Type}
+    (h : Handler k (Fin n) len α β) (safe : h.toUpdateN.Safe) (bounded : h.toUpdateN.Bounded)
+    {specs : List SerializedAccSpec} {ixLen : UInt64}
+    {w : SvmState} {g : LeanSVM.Compiler.StackHostFree.Handler}
+    (validW : ValidSerializedInput w ACC_MEM_LO specs ixLen)
+    (slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) (stack : w.stackSp = top)
+    (count : n ≤ specs.length) (fresh : ∀ i : Fin n, dupAt specs i.val = false)
+    (guarded : guardHandler C w.cpiHandler = g)
+    (now : UInt64) (after : ∀ a new, GuardedAfter C top (parsedCursor specs ixLen n)
+      (h.after a now new (parsedCursor specs ixLen n))) :
+    h.run (pure now) (parsedCursor specs ixLen n) { w with cpiHandler := g } =
+      setHandler g (h.run (pure now) (parsedCursor specs ixLen n) w) :=
+  front_runsSame h (fun a slot new => h.after a slot new _ >>= fun _ => (h.event a slot new).emit) safe bounded validW
+    slotsW stack count fresh guarded now fun a new => guardedAfter_then (after a new) (emit_blind _)
+
+/-- **Every entry that parses, reads the clock and goes on as `front`.** `safe` and `bounded` are the handler's own, as
+`TransactionHandler.ran` takes them: its writes lie in its accounts' data, and its reads lie in the accounts. -/
+theorem parsed_runsSame (C : Input → Clear) {τ : Type} {clock : SolanaM τ} (quiet : CpiSafeBound.Quiet clock)
+    (runs : ∀ s : SvmState, s.stackSp = STACK_MEM_HI → ∃ now w, clock s = .ok now w ∧ w.stackSp = STACK_MEM_HI - 40 ∧
+      ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a)
+    (slotOf : τ → UInt64) {k n : Nat} {len : UInt64} {α β : Type} (h : τ → Handler k (Fin n) len α β)
+    (rest : τ → Query.Cursor (Fin n) → α → UInt64 → β → SolanaM Unit) (small : n < 2 ^ 64)
     (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
-    (after : ∀ (x : Input) [GuardCode] now a slot new p, GuardedAfter (C x) (STACK_MEM_HI - 40) p ((h now).after a slot new p))
+    (after : ∀ (x : Input) [GuardCode] now a new p,
+      GuardedAfter (C x) (STACK_MEM_HI - 40) p (rest now p a (slotOf now) new))
     (dupErr : UInt64) :
-    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
+    RunsSameGuarded C (fun input => withPrefixTrailing n input dupErr fun cur =>
+      clock >>= fun now => front (h now) (rest now cur) (pure (slotOf now)) cur) := by
   intro x s contract _ _
   obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
   rw [contract.ptrEq] at valid records
   have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
     (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
   generalize guarded : guardHandler (C x) s.cpiHandler = g
-  unfold Handler.entry
+  dsimp only
   rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
   · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
     rfl
   rw [goes { s with cpiHandler := g } rfl, goes s rfl]
   generalize cursor : parsedCursor specs ixLen n = p
-  obtain ⟨now, w, clock, stack, above⟩ := clock_run contract.modelStackStart (by decide) (by decide) (by decide)
-  have kept := clock_quiet.kept clock
-  have clockGuarded : getClockSlot { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
-    have run : getClockSlot { s with cpiHandler := g } = patch g s.callerSlots (getClockSlot s) :=
-      clock_quiet g s.callerSlots s
-    rw [run, clock, ← kept.2]
+  obtain ⟨now, w, ran, stack, above⟩ := runs s contract.modelStackStart
+  have kept := quiet.kept ran
+  have ranGuarded : clock { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
+    have run : clock { s with cpiHandler := g } = patch g s.callerSlots (clock s) := quiet g s.callerSlots s
+    rw [run, ran, ← kept.2]
     rfl
-  rw [CheckedDispatch.bind_ok clockGuarded, CheckedDispatch.bind_ok clock]
+  rw [CheckedDispatch.bind_ok ranGuarded, CheckedDispatch.bind_ok ran]
   have validW : ValidSerializedInput w ACC_MEM_LO specs ixLen := valid_above above valid
   have slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := kept.2.trans slots
-  have finalRun := run_runsSame (C := C x) (top := STACK_MEM_HI - 40) (g := g) (h now) (safe now) (bounded now) validW slotsW stack
-    count fresh (by rw [show w.cpiHandler = s.cpiHandler from (kept.1)]; exact guarded) now
-    (fun a new => by rw [cursor]; exact after x now a now new p)
+  have finalRun := front_runsSame (C := C x) (top := STACK_MEM_HI - 40) (g := g) (h now) (rest now p) (safe now)
+    (bounded now) validW slotsW stack count fresh
+    (by rw [show w.cpiHandler = s.cpiHandler from (kept.1)]; exact guarded) (slotOf now)
+    (fun a new => by rw [cursor]; exact after x now a new p)
   rw [cursor] at finalRun
   exact finalRun
 
+/-- **The entry, for any form of call.** -/
+theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
+    (h : UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
+    (after : ∀ (x : Input) [GuardCode] now a slot new p,
+      GuardedAfter (C x) (STACK_MEM_HI - 40) p ((h now).after a slot new p))
+    (dupErr : UInt64) :
+    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) :=
+  parsed_runsSame C clock_quiet (fun _ top => clock_run top (by decide) (by decide) (by decide)) id h
+    (fun now p a slot new => (h now).after a slot new p >>= fun _ => ((h now).event a slot new).emit) small safe bounded
+    (fun x _ now a new p => guardedAfter_then (after x now a now new p) (emit_blind _)) dupErr
 
 /-- **A timed entry, for a handler whose `after` runs the same under the guard.** -/
 theorem entryTimed_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
@@ -694,34 +729,10 @@ theorem entryTimed_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α
     (after : ∀ (x : Input) [GuardCode] now a slot new p,
       GuardedAfter (C x) (STACK_MEM_HI - 40) p ((h now).after a slot new p))
     (dupErr : UInt64) :
-    RunsSameGuarded C (Handler.entryTimed h getClockNow dupErr) := by
-  intro x s contract _ _
-  obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
-  rw [contract.ptrEq] at valid records
-  have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
-    (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
-  generalize guarded : guardHandler (C x) s.cpiHandler = g
-  unfold Handler.entryTimed
-  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
-  · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
-    rfl
-  rw [goes { s with cpiHandler := g } rfl, goes s rfl]
-  generalize cursor : parsedCursor specs ixLen n = p
-  obtain ⟨now, w, clock, stack, above⟩ := now_run contract.modelStackStart (by decide) (by decide) (by decide)
-  have kept := now_quiet.kept clock
-  have clockGuarded : getClockNow { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
-    have run : getClockNow { s with cpiHandler := g } = patch g s.callerSlots (getClockNow s) :=
-      now_quiet g s.callerSlots s
-    rw [run, clock, ← kept.2]
-    rfl
-  rw [CheckedDispatch.bind_ok clockGuarded, CheckedDispatch.bind_ok clock]
-  have validW : ValidSerializedInput w ACC_MEM_LO specs ixLen := valid_above above valid
-  have slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := kept.2.trans slots
-  have finalRun := run_runsSame (C := C x) (top := STACK_MEM_HI - 40) (g := g) (h now) (safe now) (bounded now) validW
-    slotsW stack count fresh (by rw [show w.cpiHandler = s.cpiHandler from (kept.1)]; exact guarded) now.slot
-    (fun a new => by rw [cursor]; exact after x now a now.slot new p)
-  rw [cursor] at finalRun
-  exact finalRun
+    RunsSameGuarded C (Handler.entryTimed h getClockNow dupErr) :=
+  parsed_runsSame C now_quiet (fun _ top => now_run top (by decide) (by decide) (by decide)) ClockNow.slot h
+    (fun now p a slot new => (h now).after a slot new p >>= fun _ => ((h now).event a slot new).emit) small safe bounded
+    (fun x _ now a new p => guardedAfter_then (after x now a now.slot new p) (emit_blind _)) dupErr
 
 /-- What a handler with calls of a `BoundCpiSpecExt` declares: its step is that call, or that call signed with
 `signer`, or none. -/
