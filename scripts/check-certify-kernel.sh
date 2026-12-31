@@ -207,7 +207,11 @@ for d in "$ret.tailEntry" "$ret.failEntry"; do
   passes "$ret" "$d" certifiedElf_so
 done
 # Named accounts read after the walk over the remaining ones, with a stack buffer.
-passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.keptEntry certifiedElf_so
+keep=LeanSVM.Verify.WalkKeepTest
+passes "$keep" "$keep.keptEntry" certifiedElf_so
+# Two and three accounts: the compiler writes the steps from one account to the next in place.
+passes "$keep" "$keep.twoEntry" certifiedElf_so
+passes "$keep" "$keep.threeEntry" certifiedElf_so
 refused "$ret" "$ret.catchEntry" "unsupported recovery from a hardware syscall error"
 refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certifier supports 32"
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.

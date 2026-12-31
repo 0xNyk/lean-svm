@@ -60,7 +60,12 @@ def WalkKind.maxOff : WalkKind → Int
   | _ => 8
 
 inductive Acc0Val where
-  | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool) | fixedDup (idx : Nat)
+  | dupByte | dataLen
+  /-- Known of account `idx`, whatever the word is: it is a copy of an earlier one, or it is not. -/
+  | state (idx : Nat) (isNonDup : Bool)
+  /-- The bytes from account `idx` to the next one; without `aligned`, not yet rounded down to a multiple of eight. -/
+  | stride (idx : Nat) (aligned : Bool)
+  | fixedDup (idx : Nat)
   | fixedDataLen (idx minLen : Nat)
   | fixedDataBound (idx : Nat) (slack : Nat := 0) (below : Nat := 18446744073709551615)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited

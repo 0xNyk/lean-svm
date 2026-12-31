@@ -4979,10 +4979,7 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
             | some v => exact h2 v rfl
             | none => rfl
         let vRes : SpillVal :=
-          if useWalk && accClean && op == .add64 &&
-              ((env.get l == .inputPtr 8 8 && env.get r == .acc0 (.stride true)) ||
-               (env.get r == .inputPtr 8 8 && env.get l == .acc0 (.stride true))) then
-            .accWalk false (.fixed 1 env.minIx)
+          if useWalk && accClean && op == .add64 && (nextAcc env l r).isSome then (nextAcc env l r).getD .unknown
           else if useWalk && op == .add64 && ((ptrAdd l r).isSome || (ptrAdd r l).isSome) then
             ((ptrAdd l r).orElse fun _ => ptrAdd r l).getD .unknown
           else if useWalk && op == .add64 && ((accSpanAdd env l r).isSome || (accSpanAdd env r l).isSome) then
@@ -4991,11 +4988,9 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
         have hVVal : ValCallerBoxSafe saved (stmtNextDirty D ir (.binOp op d l r)) vRes
             (evalBinOp op (ir.vregs l) (ir.vregs r)) := by
           dsimp only [vRes]
-          by_cases hC1 : (useWalk && accClean && op == .add64 &&
-              ((env.get l == .inputPtr 8 8 && env.get r == .acc0 (.stride true)) ||
-               (env.get r == .inputPtr 8 8 && env.get l == .acc0 (.stride true)))) = true
+          by_cases hC1 : (useWalk && accClean && op == .add64 && (nextAcc env l r).isSome) = true
           · simp only [hC1, ↓reduceIte]
-            exact trivial
+            exact valCallerBoxSafe_of_not_box (nextAcc_notBox env l r)
           · simp only [hC1]
             by_cases hC2 : (useWalk && op == .add64 && ((ptrAdd l r).isSome || (ptrAdd r l).isSome)) = true
             · simp only [hC2, ↓reduceIte]
@@ -5054,17 +5049,15 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
         by_cases hrd : r' = d
         · subst hrd
           have hG : ((spillStmtEnvRange spLo spHi frameLo sa env (.binImm op r' l imm) useWalk accClean allocLo).get r') =
-              (if useWalk && accClean && op == .add64 && env.hasAcc0State false &&
-                ((env.get l == .inputPtr 0 0 && imm64 == 16) ||
-                 (env.get l == .inputPtr 8 8 && imm64 == 8)) then
-                .accWalk false (.fixed 1 env.minIx)
+              (if useWalk && accClean && op == .add64 && (nextAccDup env l imm64).isSome then
+                (nextAccDup env l imm64).getD .unknown
               else spillBinTransfer op (env.get l) (.const imm64)) := by
             dsimp only [spillStmtEnvRange]
             split
             all_goals simp [SpillEnv.set, SpillEnv.get, SpillEnv.getList, imm64]
           rw [hG, IRState.setVReg_same]
           split
-          · exact trivial
+          · exact valCallerBoxSafe_of_not_box (nextAccDup_notBox env l imm64)
           · exact hVal
         · have hG : ((spillStmtEnvRange spLo spHi frameLo sa env (.binImm op d l imm) useWalk accClean allocLo).get r') =
               env.get r' := by

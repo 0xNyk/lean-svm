@@ -2,7 +2,9 @@ import LeanSVM.Verify.HandlerClosesTest
 
 /-!
 Named accounts read after the walk over the remaining accounts, in a program with a stack buffer: the loop head has
-to keep their pointers (lean-svm#173). `scripts/check-certify-kernel.sh` certifies `keptEntry`.
+to keep their pointers (lean-svm#173). With two or three accounts the compiler writes each step from one account to the
+next in place, where the check has to follow it (lean-svm#285, lean-svm#303). `scripts/check-certify-kernel.sh` certifies
+`keptEntry`, `twoEntry` and `threeEntry`.
 -/
 
 set_option autoImplicit false
@@ -27,6 +29,20 @@ open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
 
 def keptEntry (input : Ptr) : SolanaM Unit := do
   dsl_entry kept getClockSlot 1 input
+
+/-- Writes the slot into the last of `n + 1` accounts. -/
+@[inline] def last (n : Nat) (now : UInt64) : Handler 1 (Fin (n + 1)) 1 Unit Unit where
+  targets := fun _ => Fin.last n
+  specs := [(Fin.last n, { writable := true, owner := .program, minSize := 8 })]
+  errAlias := Err.invalidAccountData
+  read := Pure.pure ()
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.put 0 now Writes.nil
+  event := fun _ slot _ => ⟨1, slot, 0, 0, 0⟩
+
+def twoEntry (input : Ptr) : SolanaM Unit := dsl_entry (last 1) getClockSlot 1 input
+
+def threeEntry (input : Ptr) : SolanaM Unit := dsl_entry (last 2) getClockSlot 1 input
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.WalkKeepTest"
 

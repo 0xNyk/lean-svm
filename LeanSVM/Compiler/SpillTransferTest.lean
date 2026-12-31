@@ -147,6 +147,36 @@ theorem call_bounded_count : callKeeps (.accRem 4 16) = true := by decide
 theorem call_unbounded_count_rejected : callKeeps (.accRem 4 18446744073709551615) = false := by decide
 theorem call_too_many_rejected : callKeeps (.accRem 4 17) = false := by decide
 
+/-! ### 6. The step to the next account, written in place (lean-svm#285, lean-svm#303) -/
+
+private def stepEnv (cursor size : SpillVal) : SpillEnv :=
+  { entries := [(1, cursor), (2, size), (3, .accWalk false (.atEndIx 9))] }
+private def stepBy (cursor size : SpillVal) : SpillVal :=
+  (spillStmtEnvRange 0 0 0 0 (stepEnv cursor size) (.binOp .add64 4 1 2) true true).get 4
+private def stepEight (cursor known : SpillVal) : SpillVal :=
+  (spillStmtEnvRange 0 0 0 0 (stepEnv cursor known) (.binImm .add64 4 1 8) true true).get 4
+
+theorem step_size : spillBinTransfer .add64 (.acc0 (.fixedDataLen 1 0)) (.const 10343) = .acc0 (.stride 1 false) := rfl
+theorem step_size_rounded :
+    spillBinTransfer .and64 (.acc0 (.stride 1 false)) (.const 0xfffffffffffffff8) = .acc0 (.stride 1 true) := rfl
+theorem step_first : stepBy (.inputPtr 8 8) (.acc0 (.stride 0 true)) = .accWalk false (.fixed 1 9 false) := rfl
+theorem step_named :
+    stepBy (.accWalk false (.fixed 1 12 true)) (.acc0 (.stride 1 true)) = .accWalk false (.fixed 2 12 false) := rfl
+/-- The size of another account, and a size that is not rounded, lead to no account. -/
+theorem step_other_size_rejected :
+    stepBy (.accWalk false (.fixed 1 0 true)) (.acc0 (.stride 0 true)) = .unknown := rfl
+theorem step_unrounded_rejected :
+    stepBy (.accWalk false (.fixed 1 0 true)) (.acc0 (.stride 1 false)) = .unknown := rfl
+theorem step_copy :
+    stepEight (.accWalk false (.fixed 1 0 false)) (.acc0 (.state 1 false)) = .accWalk false (.fixed 2 9 false) := rfl
+/-- Eight bytes on is the next account only after a copy, and only after a copy of this one. -/
+theorem step_no_copy_rejected :
+    stepEight (.accWalk false (.fixed 1 0 false)) (.acc0 (.state 1 true)) =
+      .accWalkOff (.fixed 1 0 false) 8 := rfl
+theorem step_other_copy_rejected :
+    stepEight (.accWalk false (.fixed 1 0 false)) (.acc0 (.state 0 false)) =
+      .accWalkOff (.fixed 1 0 false) 8 := rfl
+
 open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.Tests.")

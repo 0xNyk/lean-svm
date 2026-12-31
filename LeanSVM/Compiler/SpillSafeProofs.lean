@@ -170,12 +170,12 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
   | .accIxLen => w = ws.ixLen
   | .acc0 .dupByte => ∃ _hk : 0 < ws.accs.length,
       w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs 0)).toNat
-  | .acc0 (.state isNonDup) => ∃ hk : 0 < ws.accs.length, (ws.accs[0]'hk).isDup = !isNonDup
+  | .acc0 (.state idx isNonDup) => ∃ hk : idx < ws.accs.length, (ws.accs[idx]'hk).isDup = !isNonDup
   | .acc0 .dataLen => ∃ hk : 0 < ws.accs.length,
       (ws.accs[0]'hk).isDup = false ∧ w = (ws.accs[0]'hk).dataLen
-  | .acc0 (.stride aligned) => ∃ hk : 0 < ws.accs.length,
-      (ws.accs[0]'hk).isDup = false ∧
-      w = if aligned then (ws.accs[0]'hk).stride else (ws.accs[0]'hk).dataLen + ABI.accStrideRoundAdd
+  | .acc0 (.stride idx aligned) => ∃ hk : idx < ws.accs.length,
+      (ws.accs[idx]'hk).isDup = false ∧
+      w = if aligned then (ws.accs[idx]'hk).stride else (ws.accs[idx]'hk).dataLen + ABI.accStrideRoundAdd
   | .acc0 (.fixedDup idx) => ∃ _hk : idx < ws.accs.length,
       w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs idx)).toNat
   | .acc0 (.fixedDataLen idx minLen) => ∃ hk : idx < ws.accs.length,
@@ -825,7 +825,7 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
       rcases model with ⟨_, _, hm, rfl⟩
       simp only [spillRange]
       omega
-    | state _ | dataLen | stride _ =>
+    | state _ _ | dataLen | stride _ _ =>
       simp only [spillRange]
       omega
     | fixedDataBound idx slack below =>
