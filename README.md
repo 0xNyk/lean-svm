@@ -160,7 +160,9 @@ What is **proved** and what is only **checked** differ between the commands.
   ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. It includes the check of
   `--check-spill`, and refuses a program that may show the private words to a program it calls. Programs with `.rodata`
   get the older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
-  within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs.
+  within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs. With `--write-only <folder>`
+  it writes the modules of the certificate and stops with exit code 3: nothing is proved. The same command with
+  `--written <folder>` instead proves them.
 
 ### 1. Link-by-Link Chain
 

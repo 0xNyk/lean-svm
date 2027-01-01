@@ -5,6 +5,7 @@
 # A failure does not stop the others; the script fails at the end and names every program that failed.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
+#      `--write-only` proves nothing and says so; `--written` proves its modules, and refuses a changed or added file.
 #   2. Programs outside the supported class are refused.
 #      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry`, `sha256PairEntry` (two slices)
 #      and `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
@@ -98,6 +99,42 @@ rejected_bytes "$work/bad.log" || {
   exit 1
 }
 echo "flipped .so rejected by the kernel: OK"
+
+# Written first, proved later.
+written="$work/written"
+status=0
+lake env "$bin" certify "$mod" "$entry" --kernel-proof --write-only "$written" >"$work/write-only.log" 2>&1 || status=$?
+if [ "$status" != 3 ] || ! tail -n1 "$work/write-only.log" | grep -q '^written, NOT proved: ' ||
+    grep -q "kernel-proof PASS" "$work/write-only.log" || compgen -G "$written/*.olean" >/dev/null; then
+  echo "FAIL: --write-only did not stop after the writing (see $work/write-only.log)"
+  exit 1
+fi
+# The folder, the reason of the refusal
+written_refused() {
+  local log="$1.log"
+  if lake env "$bin" certify "$mod" "$entry" --kernel-proof --written "$1" "${native[@]}" >"$log" 2>&1 ||
+      ! grep -q "FAIL .*$2" "$log"; then
+    echo "FAIL: $1 was not refused with '$2' (see $log)"
+    exit 1
+  fi
+}
+cp -r "$written" "$work/written-changed"
+echo >>"$(compgen -G "$work/written-changed/*_base.lean")"
+written_refused "$work/written-changed" "is not what this compiler writes"
+cp -r "$written" "$work/written-added"
+mkdir "$work/written-added/LeanSVM"
+written_refused "$work/written-added" "does not belong to the certificate"
+if lake env "$bin" certify "$mod" "$entry" --kernel-proof --write-only "$written" >"$work/write-twice.log" 2>&1 ||
+    ! grep -q "FAIL .*takes a new folder" "$work/write-twice.log"; then
+  echo "FAIL: --write-only took a folder that exists (see $work/write-twice.log)"
+  exit 1
+fi
+lake env "$bin" certify "$mod" "$entry" --kernel-proof --written "$written" "${native[@]}" >"$work/written.log" 2>&1 || true
+grep -q 'kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.certifiedElf_so ' "$work/written.log" || {
+  echo "FAIL: the written certificate was not proved (see $work/written.log)"
+  exit 1
+}
+echo "written first, proved later: OK"
 
 sys=LeanSVM.Svm.CertSyscallProg
 # Programs outside the supported class must fail, each for its own reason.

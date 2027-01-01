@@ -3,7 +3,8 @@
 
   Generates the `CertDump` certificate plus a front-end discharge section into a per-invocation
   directory `.lake/build/cert-cache/<sha256 of the .so>/<entry>_<pid>/` and compiles it with
-  `lake env lean`.
+  `lake env lean`. `--write-only <dir>` writes them to a new folder instead and stops. `--written <dir>` compares the
+  modules there with the ones it would write, and then goes on as if it had written them.
 
   The statement is `Svm.CertifiedElf <.so bytes> <entry>` for a program without stack buffers and
   `.rodata`, and `Svm.ChainRefines` for the other supported programs.
@@ -473,35 +474,47 @@ private def nativeLibrary (leanPath : String) : IO (Except String String) := do
     return .error s!"`lean` would take `LeanSVM` from {found}, the native library is built from {built}"
   return .ok library.toString
 
-/-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
-    With `native` the tactics run as native code. Returns the process exit code. -/
-def certify (env : Environment) (targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
-    (threads : Nat := 1) :
-    IO UInt32 := do
-  let so ← match so? with
-    | some p => IO.FS.readBinFile p
-    | none => pure res.elfBytes
-  let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
-  IO.println s!".so SHA-256 : {sha} ({so.size} bytes)"
-  -- Unpredictable, so that no source module can declare names in this namespace in advance.
-  let nonce ← IO.getRandomBytes 8
-  let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
-  let mods ← match renderKernelModules env modName targetMod entry res so jobs with
-    | .ok s =>
-      pure s
-    | .error e =>
-      IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
-      return 1
-  -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
-  let written := mods.beside.map fun (name, _, text) => (name, text)
-  let unlisted := (mods.final :: written.map (·.2)).flatMap libraryImports |>.filter fun m =>
-    m != targetMod && !everyImport.contains m
-  unless unlisted.isEmpty do
-    IO.eprintln s!"kernel-proof FAIL ({entry}): the certificate imports {unlisted.eraseDups}, not in `everyImport`"
-    return 1
-  let dir : System.FilePath :=
-    ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
+/-- Where the modules of a certificate are. -/
+inductive Place where
+  /-- In a folder of this run in the cache. They are written and proved. -/
+  | cache
+  /-- In a new folder `dir`. They are written and not proved. -/
+  | writeOnly (dir : System.FilePath)
+  /-- In the folder `dir` of an earlier `writeOnly`. They are proved. -/
+  | written (dir : System.FilePath)
+
+/-- The exit code of `Place.writeOnly`: nothing was proved, so it is not 0, and nothing failed, so it is not 1. -/
+def notProvedExitCode : UInt32 := 3
+
+private def modPrefix : String := "LsvmKernelCert_"
+
+/-- The name of the last module of the certificate in `dir`: the only one with nothing behind its 16 hex digits. -/
+private def writtenName (dir : System.FilePath) : IO (Except String String) := do
+  unless ← dir.isDir do return .error s!"there is no folder {dir}"
+  let names := (← dir.readDir).toList.filterMap fun f => f.fileName.dropSuffix? ".lean" |>.map (·.toString)
+  let last := names.filter fun n => match n.dropPrefix? modPrefix with
+    | some number => number.utf8ByteSize == 16 && number.toString.toList.all "0123456789abcdef".toList.contains
+    | none => false
+  match last with
+  | [name] => return .ok name
+  | _ => return .error s!"{dir} does not hold one certificate"
+
+/-- Checks that `dir` holds the modules `written` with these texts, and else only what an earlier proof of them left.
+    `lean` looks for imports in `dir` first, so another file there could stand in for a module of the library. -/
+private def checkWritten (dir : System.FilePath) (written : List (String × String)) : IO (Except String Unit) := do
+  for (name, text) in written do
+    let file := dir / s!"{name}.lean"
+    unless ← file.pathExists do return .error s!"{file} is missing"
+    unless (← IO.FS.readFile file) == text do
+      return .error s!"{file} is not what this compiler writes for this program, this .so and this number of --jobs"
+  let known := "lean.log" :: written.flatMap fun (name, _) => [s!"{name}.lean", s!"{name}.olean"]
+  for f in ← dir.readDir do
+    unless known.contains f.fileName do return .error s!"{f.path} does not belong to the certificate"
+  return .ok ()
+
+/-- Compile the modules in `dir` and check what the last one, `modName`, proves. -/
+private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modName : String) (thmName : String)
+    (beside : List (String × List String)) (jobs : Nat) (native : Bool) (threads : Nat) : IO UInt32 := do
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let mut load : Array String := #[]
@@ -511,17 +524,8 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     | .error why =>
       IO.eprintln s!"kernel-proof FAIL ({entry}): {why}"
       return 1
-  -- Process ids are reused, so drop anything an earlier run left here.
-  if ← dir.pathExists then IO.FS.removeDirAll dir
-  IO.FS.createDirAll dir
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  for (name, src) in written do
-    IO.FS.writeFile (dir / s!"{name}.lean") src
-  IO.FS.writeFile file mods.final
-  IO.println s!"certificate : {file}"
-  unless mods.beside.isEmpty do
-    IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
   let compile (name : String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
@@ -531,7 +535,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
           (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
-  let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))
+  let mut outs ← compileAll compile jobs beside
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
   let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
@@ -545,7 +549,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     return ← fail (text.take 4000).toString
   searchPathRef.modify (dir :: ·)
   let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
-  let thm := Name.str (Name.mkSimple modName) (targetName (statesCertifiedElf res))
+  let thm := Name.str (Name.mkSimple modName) thmName
   let shaThm := Name.str (Name.mkSimple modName) "so_sha256"
   let checkAll : Except String (List Name) := do
     let axs ← checkStatement certEnv thm so entry
@@ -558,8 +562,66 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   | .ok axs =>
     IO.println ((outs.getLast?.map (·.stdout)).getD "")
     IO.println s!"axioms: {axs}"
-    IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
+    IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {CertificateSHA256.toHex (CertificateSHA256.sha256 so)}"
     return 0
+
+/-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
+    With `native` the tactics run as native code. `place` says whether the modules are written, proved or both.
+    Returns the process exit code. -/
+def certify (env : Environment) (targetMod : String) (entry : Name)
+    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
+    (threads : Nat := 1) (place : Place := .cache) :
+    IO UInt32 := do
+  let so ← match so? with
+    | some p => IO.FS.readBinFile p
+    | none => pure res.elfBytes
+  let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
+  IO.println s!".so SHA-256 : {sha} ({so.size} bytes)"
+  let fail (why : String) : IO UInt32 := do
+    IO.eprintln s!"kernel-proof FAIL ({entry}): {why}"
+    return 1
+  if let .writeOnly dir := place then
+    if ← dir.pathExists then return ← fail s!"{dir} exists, --write-only takes a new folder"
+  let modName ← match place with
+    | .written dir =>
+      match ← writtenName dir with
+      | .ok name => pure name
+      | .error why => return ← fail why
+    -- Unpredictable, so that no source module can declare names in this namespace in advance.
+    | _ => pure (modPrefix ++ CertificateSHA256.toHex (← IO.getRandomBytes 8))
+  let mods ← match renderKernelModules env modName targetMod entry res so jobs with
+    | .ok s =>
+      pure s
+    | .error e => return ← fail e
+  -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
+  let written := (mods.beside.map fun (name, _, text) => (name, text)) ++ [(modName, mods.final)]
+  let unlisted := written.flatMap (libraryImports ·.2) |>.filter fun m =>
+    m != targetMod && !everyImport.contains m
+  unless unlisted.isEmpty do
+    return ← fail s!"the certificate imports {unlisted.eraseDups}, not in `everyImport`"
+  let dir ← match place with
+    | .writeOnly dir | .written dir => pure dir
+    | .cache =>
+      let dir : System.FilePath :=
+        ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
+      -- Process ids are reused, so drop anything an earlier run left here.
+      if ← dir.pathExists then IO.FS.removeDirAll dir
+      pure dir
+  if let .written _ := place then
+    if let .error why ← checkWritten dir written then return ← fail why
+  else
+    IO.FS.createDirAll dir
+    for (name, text) in written do
+      IO.FS.writeFile (dir / s!"{name}.lean") text
+  IO.println s!"certificate : {dir / s!"{modName}.lean"}"
+  unless mods.beside.isEmpty do
+    IO.println s!"              and {mods.beside.length} modules beside it, up to {jobs} at a time"
+  if let .writeOnly _ := place then
+    IO.println s!"To prove them: the same command with --written {dir} for --write-only {dir}"
+    IO.println s!"written, NOT proved: {entry} for .so SHA-256 {sha}"
+    return notProvedExitCode
+  prove entry so dir modName (targetName (statesCertifiedElf res))
+    (mods.beside.map fun (name, needs, _) => (name, needs)) jobs native threads
 
 /-- The lowered program and the read-back of its functions. -/
 private def readBackParts (env : Environment) (entry : Name) :

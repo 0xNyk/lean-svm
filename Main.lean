@@ -25,7 +25,7 @@ private def usage : String :=
   "    [--check-frame-layout <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
-  "    [--threads <n>] [--native]\n" ++
+  "    [--threads <n>] [--native] [--write-only <folder> | --written <folder>]\n" ++
   "  lean-svm read-back <ModuleName> <EntrypointDecl> <out.lean>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -47,6 +47,10 @@ private def usage : String :=
   "  --native          With --kernel-proof, run the tactics as native code, which lake builds first; if\n" ++
   "                    that build fails, certify stops and does not run them interpreted.\n" ++
   "                    Off by default: our own native code then runs in the process that checks the proofs.\n" ++
+  "  --write-only <folder>  With --kernel-proof, write the modules of the certificate to a new folder and stop.\n" ++
+  "                    Nothing is proved; the exit code is 3\n" ++
+  "  --written <folder>  With --kernel-proof, prove the modules that --write-only wrote there. The program, the\n" ++
+  "                    .so and --jobs must be the same; a changed module is refused\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
   "  --dump-asm        Print generated sBPF v3 assembly to stdout\n" ++
   "  -h, --help        Show this help message\n\n" ++
@@ -95,11 +99,16 @@ def main (args : List String) : IO UInt32 := do
     let (threads, flags) := match flags.span (· != "--threads") with
       | (before, _ :: n :: after) => (n.toNat?.getD 1, before ++ after)
       | _ => (1, flags)
+    -- `--write-only <folder>` and `--written <folder>`: write the certificate without a proof, and prove it later.
+    let (place, flags) := match flags.span fun f => f != "--write-only" && f != "--written" with
+      | (before, "--write-only" :: dir :: after) => (CertKernel.Place.writeOnly dir, before ++ after)
+      | (before, "--written" :: dir :: after) => (.written dir, before ++ after)
+      | _ => (.cache, flags)
     let kernelSo? : Option (Option System.FilePath) := match flags with
       | ["--kernel-proof"] => some none
       | ["--so", so, "--kernel-proof"] | ["--kernel-proof", "--so", so] => some (some ⟨so⟩)
       | _ => none
-    if native && kernelSo?.isNone then
+    if (native || !place matches .cache) && kernelSo?.isNone then
       IO.eprintln usage
       return 1
     let flags := if kernelSo?.isSome then [] else flags
@@ -136,7 +145,7 @@ def main (args : List String) : IO UInt32 := do
         return 1
       IO.println (DataLenBounds.readBoundsStatus res.optProg)
       if let some so? := kernelSo? then
-        return ← CertKernel.certify env modStr declName res so? jobs native threads
+        return ← CertKernel.certify env modStr declName res so? jobs native threads place
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>
