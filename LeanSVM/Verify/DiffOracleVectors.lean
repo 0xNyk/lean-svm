@@ -111,11 +111,21 @@ private def pda3 : PrivSlotSpec := { keySeed := 3, isSigner := false, isWritable
 
 /-! ### 2. sBPF ALU64 / ALU32 / Shift / Endian / Runtime Division -/
 
+-- The register byte and offset in the continuation slot are ignored (lean-svm#280).
+private def lddwWithFields : ByteArray :=
+  pushRawInsn (w 0x18 0 0 0 0x55667788) 0 11 12 (-3) 0x11223344
+
+-- The oracle uses the V3 decoder. Exercise the raw decoder separately.
+example : RawDecoder.decodeInsnAt lddwWithFields 0 =
+    some (.lddw ⟨0⟩ 0x1122334455667788, 2) := by rfl
+
 def sbpfAluVectors : List Vec := [
   halts "s1_alu64_exit" (mov 0 42 ++ sbpfExit) 1 2 42,
   halts "s2_alu32_zext" (mov 1 neg1 ++ w (alu32ImmOpc .and) 1 0 0 neg1 ++ w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit)
     3 4 0xffffffff,
   halts "s3_lddw_imm64" (lddw 0 0x55667788 0x11223344 ++ sbpfExit) 2 2 0x1122334455667788,
+  halts "s3b_lddw_second_slot_fields" (lddwWithFields ++ sbpfExit)
+    2 2 0x1122334455667788,
   halts "s6_endian_be32_le16" (mov 1 0x12345678 ++ w beOpc 1 0 0 32 ++ w leOpc 1 0 0 16 ++
     w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit) 4 5 0x3412,
   halts "s7_neg32_zext" (lddw 1 9 1 ++ w neg32Opc 1 0 0 0 ++ w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit)
@@ -457,7 +467,7 @@ theorem runtimeCpiDepthVectors_ok : runtimeCpiDepthVectors.all vecOk = true := b
 theorem runtimeRentVectors_ok : runtimeRentVectors.all vecOk = true := by decide +kernel
 theorem runtimeTxnVectors_ok : runtimeTxnVectors.all vecOk = true := by decide +kernel
 
-theorem oracle_self_test_count : selfTestVectors.length = 193 := by decide +kernel
+theorem oracle_self_test_count : selfTestVectors.length = 194 := by decide +kernel
 
 theorem oracle_self_test_decide : oracleSelfTestB = true := by
   unfold oracleSelfTestB selfTestVectors
