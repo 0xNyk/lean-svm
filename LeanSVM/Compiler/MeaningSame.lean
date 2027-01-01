@@ -3486,6 +3486,25 @@ def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := d
 def addChecked (p : Expr) : Bool :=
   p.isAppOfArity ``LE.le 4 && p.appArg!.isAppOfArity ``HAdd.hAdd 6 && p.appArg!.appFn!.appArg! == p.appFn!.appArg!
 
+/-- A value named by an `if` on conditions of which the jump knows whether they hold, as the equation with the arm that
+is taken. With the `if` the statement about several jumps would need a value for the other arm, which they need not have
+in common, and the name would be left without an equation. `proved` is what the jump knows. -/
+def decidedArm (proved : Std.HashMap Expr Expr) (t h : Expr) : MetaM (Expr × Expr) := do
+  let some (_, value, x) := t.eq? | return (t, h)
+  let mut value := value
+  let mut h := h
+  let mut taken := false
+  while value.isAppOfArity ``ite 5 do
+    let #[_, c, inst, a, b] := value.getAppArgs | break
+    let (arm, eq) ← match proved[c]?, proved[mkNot c]? with
+      | some hc, _ => pure (a, ← mkAppOptM ``if_pos #[some c, some inst, some hc, none, some a, some b])
+      | none, some hc => pure (b, ← mkAppOptM ``if_neg #[some c, some inst, some hc, none, some a, some b])
+      | none, none => break
+    h ← mkEqTrans (← mkEqSymm eq) h
+    value := arm
+    taken := true
+  if taken then return (← mkEq value x, h) else return (t, h)
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -3507,11 +3526,16 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
       let mut out := #[]
       -- What is known about a variable that ends here is known about the value that it stands for.
       let mut ended : Array (Expr × Expr × Expr) := #[]
+      let mut proved : Std.HashMap Expr Expr := {}
+      for d in ctx do
+        if !d.isImplementationDetail && (← isProp d.type) then
+          proved := proved.insert (← instantiateMVars d.type) d.toExpr
       for d in ctx do
         if common d.fvarId || d.isImplementationDetail || !(← isProp d.type) then continue
         let mut t ← instantiateMVars d.type
         let mut h := d.toExpr
         if d.userName.eraseMacroScopes == valueName then
+          (t, h) ← decidedArm proved t h
           if let some (_, v, x) := t.eq? then
             if x.isFVar && !common x.fvarId! && !mentions (· == x.fvarId!) type then
               ended := ended.push (x, v, h)

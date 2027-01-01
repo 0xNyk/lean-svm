@@ -1858,6 +1858,40 @@ run_elab do
   unless searched != 0 && searched == again do
     throwError "searched {searched} times, known again {again} times: {said}"
 
+/-! The jumps know the word that they pass by an `if` on a condition that they know to hold. The statement about them
+has the equation of that word with the arm that is taken. With the `if` it would need a value for the other arm, and
+without an equation the statement would be false (Percolator `stepOne`). -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let jump : Lean.MetaM Compiler.Meaning.Same.Jump :=
+      Lean.Meta.withLocalDeclD `a word fun a => Lean.Meta.withLocalDeclD `x word fun x =>
+      Lean.Meta.withLocalDeclD `v word fun v => do
+        let c ← Lean.Meta.mkLE a (Lean.toExpr (5 : UInt64))
+        let sum ← Lean.Meta.mkAdd a (Lean.toExpr (1 : UInt64))
+        let named ← Lean.Meta.mkEq (← Lean.Meta.mkAppM ``ite #[c, sum, v]) x
+        Lean.Meta.withLocalDeclD `hc c fun _ => Lean.Meta.withLocalDeclD `value named fun _ => do
+          let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) a x p
+          let some r ← Lean.Meta.unfoldDefinition? (Lean.mkApp3 (Lean.mkConst ``storeTwo) a sum p)
+            | throwError "no body"
+          let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+          return { goal := g.mvarId!, known := #[], source := { expr := r }, family := 1 }
+    let jumps := #[← jump, ← jump]
+    let some first := jumps[0]? | throwError "no jump"
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && e.bindingDomain!.isAppOfArity ``Eq 3 &&
+          e.bindingDomain!.appFn!.appArg!.isAppOfArity ``HAdd.hAdd 6).isSome do
+        throwError "the word has no equation:\n{type}"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
