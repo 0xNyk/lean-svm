@@ -19,7 +19,8 @@ Reusable CI audit-surface checker (`#audit_check <ProgPrefix> [extraAllowedMod, 
 in an upstream module without introducing custom axioms, CI MUST run
 `lake env leanchecker --fresh <CheckModule>` (in addition to `#audit_check` and
 `scripts/verify_gate.py`) to replay the entire transitive dependency closure through a fresh
-Lean 4 kernel.
+Lean 4 kernel. That takes one constant per name, so CI MUST also run `scripts/check_copies.lean` on the
+same module (`lean-svm#289`); `scripts/check-kernel.sh` runs both.
 -/
 
 set_option autoImplicit false
@@ -1256,7 +1257,7 @@ private def filterDeadDecls (decls : Array Name) (reached : NameSet)
 /-- Re-verify every theorem/definition/opaque under `pfx` reachable from `audit_complete` through
     the Lean 4 kernel (`Kernel.check` + `Kernel.isDefEq`), catching in-program forged declarations
     added with kernel typechecking disabled (`lean-svm#130`). CI must still pair this with
-    `lake env leanchecker --fresh <CheckModule>` to replay the full transitive `.olean` closure. -/
+    `scripts/check-kernel.sh <CheckModule>` to replay the full transitive `.olean` closure. -/
 private def checkProofClosureKernel (env : Environment) (pfx : Name)
     (proofReach : NameSet) : List String := Id.run do
   let mut errs : Array String := #[]

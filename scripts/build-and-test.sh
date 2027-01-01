@@ -17,6 +17,7 @@ python3 -B scripts/verify_gate.py \
   LeanSVM/Verify/DslCheckedResultTest.lean
 
 echo "=== 1b. Independent Lean 4 kernel replay (leanchecker --fresh, lean-svm#130) ==="
+./scripts/test-check-copies.sh
 ./scripts/check-kernel.sh \
   LeanSVM.Svm.CheckerDeclTest \
   LeanSVM.Svm.CheckerTest \

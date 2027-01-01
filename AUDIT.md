@@ -126,7 +126,8 @@ LEAN_ABORT_ON_PANIC=1 lake build --wfail
 # No proof uses bv_decide or native_decide, which trust the compiler.
 python3 scripts/check_tactics.py
 LEAN_ABORT_ON_PANIC=1 lake build --wfail LeanSVM.Verify.HygieneCheck LeanSVM.Svm.CheckerTest
-# Replay the .olean files in the kernel (lake build does not check imported ones again).
+# Replay the .olean files in the kernel (lake build does not check imported ones again), with every proof of a
+# name that several modules have: leanchecker takes one per name.
 ./scripts/check-kernel.sh LeanSVM.Svm.CheckerDeclTest LeanSVM.Svm.CheckerTest LeanSVM.Verify.DslCheckedResultTest
 # The theorem about the bytes of supported programs, and the programs it must refuse.
 ./scripts/check-certify-kernel.sh
