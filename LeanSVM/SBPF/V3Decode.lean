@@ -110,7 +110,8 @@ def decodeV3InsnAt (bytes : ByteArray) (slot : Nat) : Except VerifyError (V3Insn
       match decodeWordAt bytes (slot + 1) with
       | none => .error (.truncatedLddw slot)
       | some w2 =>
-        if w2.opc == 0 && w2.dst == 0 && w2.src == 0 && w2.off == 0 then
+        -- Solana checks only the second slot's opcode; its `dst`, `src` and `off` are ignored.
+        if w2.opc == 0 then
           .ok (.core (.lddw ⟨w.dst⟩ (w.imm.toUInt64 ||| (w2.imm.toUInt64 <<< 32))), 2)
         else
           .error (.invalidLddwSecondSlot slot)
@@ -135,7 +136,7 @@ theorem decodeV3InsnAt_extends_raw (bytes : ByteArray) (slot : Nat) (insn : SBPF
       | none => simp [hW2] at h
       | some w2 =>
         simp only [hW2] at h
-        by_cases hZero : (w2.opc == 0 && w2.dst == 0 && w2.src == 0 && w2.off == 0) = true
+        by_cases hZero : (w2.opc == 0) = true
         · simp only [hZero, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
           rcases h with ⟨rfl, rfl⟩
           simp [hZero]
@@ -147,6 +148,11 @@ theorem decodeV3InsnAt_extends_raw (bytes : ByteArray) (slot : Nat) (insn : SBPF
         simp only [hD, Option.map_some] at h
         rcases h with ⟨rfl, rfl⟩
         simp
+
+/-- `LDDW` with `dst` 11, `src` 7 and `off` -1 in its second slot decodes; only the immediate counts. -/
+example : decodeV3InsnAt (rawWordBytes 0x18 1 0 0 0x55667788 ++ rawWordBytes 0 11 7 (-1) 0x11223344) 0 =
+    .ok (.core (.lddw ⟨1⟩ 0x1122334455667788), 2) :=
+  decodeV3InsnAt_extends_raw _ _ _ _ (by rfl)
 
 /-! ### Decoding undoes encoding for the V3 extension instructions -/
 
