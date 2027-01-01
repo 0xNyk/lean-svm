@@ -219,33 +219,13 @@ theorem ext_blocks {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
 
 /-! ### A function with one terminator replaced -/
 
-theorem edge_congr (getL : VReg → Loc) (F G : BlockId → Option Block)
-    (h : ∀ t, (F t).map (·.params) = (G t).map (·.params)) :
-    isNoopEdgeWith getL F = isNoopEdgeWith getL G ∧
-      emitEdgeMovesWith getL F = emitEdgeMovesWith getL G := by
-  constructor
-  · funext t args
-    have ht := h t
-    unfold isNoopEdgeWith
-    cases hF : F t
-    all_goals
-      cases hG : G t
-      all_goals simp_all
-  · funext t args out
-    have ht := h t
-    unfold emitEdgeMovesWith
-    cases hF : F t
-    all_goals
-      cases hG : G t
-      all_goals simp_all
-
 theorem walkTo_congr (f : Func) (ls : List (VReg × Loc)) (F G : BlockId → Option Block)
     (h : ∀ t, (F t).map (·.params) = (G t).map (·.params)) (after : Option BlockId)
     (l : List Block) (s : St) : walkTo f ls F after l s = walkTo f ls G after l s := by
   have ht : termL f ls F = termL f ls G := by
     funext t next st
     unfold termL emitTermWith
-    rw [(edge_congr (getLocL ls) F G h).1, (edge_congr (getLocL ls) F G h).2]
+    rw [(EmitOnce.edge_congr (getLocL ls) F G h).1, (EmitOnce.edge_congr (getLocL ls) F G h).2]
   induction l generalizing s with
   | nil => rfl
   | cons b rest ih =>

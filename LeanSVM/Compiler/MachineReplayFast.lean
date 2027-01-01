@@ -249,7 +249,7 @@ theorem checkTarget_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     checkTarget fc b edge =
       checkTargetL fc.func (generateFuncCodeL fc.func fc.alloc.orderedBlocks ls)
         fc.alloc.totalStackBytes fc.inCert fc.outCert ls b edge := by
-  unfold checkTarget checkTargetL checkTargetLWith
+  unfold checkTarget checkTargetWith checkTargetL checkTargetLWith
   cases findBlock? fc.func.blocks.toList edge.1 with
   | none => rfl
   | some tb =>
@@ -289,7 +289,7 @@ theorem checkDataRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
       checkTargetL fc.func (generateFuncCodeL fc.func fc.alloc.orderedBlocks ls)
         fc.alloc.totalStackBytes fc.inCert fc.outCert ls b :=
     funext (checkTarget_eq_L fc ls h b)
-  unfold checkDataRefinement checkDataRefinementL liveAtTerm
+  unfold checkDataRefinement checkDataRefinementWith checkDataRefinementL liveAtTerm
   simp only [vregLocValid_fn_eq_L _ _ fc.alloc ls h, hTgtFn,
     operandCode_eq_L fc.alloc ls h, isNonRegLoc_eq_L fc.alloc ls h, getLoc_eq_L fc.alloc ls h]
   rfl
@@ -387,7 +387,7 @@ theorem emittedChecksAt_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     fun _ => rfl
   have hIff : EmittedChecksAt fc code bEquiv noDup b ↔
       emittedChecksAtL fc.func fc.alloc.orderedBlocks ls code bEquiv noDup b = true := by
-    unfold EmittedChecksAt emittedChecksAtL
+    unfold EmittedChecksAt EmittedChecksFrom emittedChecksAtL
     simp only [markedCode_eq_L fc ls h, hTermPcOf, operandCode_eq_L fc.alloc ls h,
       hArmFn, Bool.and_eq_true, decide_eq_true_eq, and_assoc]
     exact Iff.rfl

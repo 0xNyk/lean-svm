@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyBase
+import LeanSVM.Compiler.EmitOnce
 import LeanSVM.Compiler.ProgramBlockRefinement
 import LeanSVM.Compiler.ProgramEdgeRefinement
 import LeanSVM.Compiler.ProgramCallRefinement
@@ -28,6 +29,7 @@ open LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.ProgramBlockRefinement
 open LeanSVM.Compiler.ProgramEdgeRefinement
+open LeanSVM.Compiler.EmitOnce
 open LeanSVM.Compiler.ProgramCallRefinement
 open LeanSVM.Compiler.ProgramMachine
 open LeanSVM.Compiler.CertifiedEmission
@@ -456,57 +458,6 @@ def checkFunction (p : Program) (fc : FuncCert) : Bool :=
   (fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList).all (fun b =>
     checkBlockWithCalls p fc b && checkEdgeRefinement fc b)
 
-/-- Fast `checkFunction` short-circuiting on the first block's data refinement before
-    computing per-function generated code and O(N) HashMap/HashSet structural checks. -/
-def checkFunctionFast (p : Program) (fc : FuncCert) : Bool :=
-  if !checkParameters fc then false
-  else
-    match fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList with
-    | [] => true
-    | b0 :: rest =>
-      if !(checkBlockWithCalls p fc b0 && checkDataRefinement fc b0) then false
-      else
-        let code := generateFuncCodeWithAlloc fc.func fc.alloc
-        let bEquiv := blocksLookupEquivFast fc.func.blocks.toList fc.alloc.orderedBlocks.toList
-        let noDup := listNoDupFast (fc.alloc.orderedBlocks.toList.map (·.id))
-        decide (EmittedChecksAt fc code bEquiv noDup b0) &&
-        rest.all (fun b =>
-          checkBlockWithCalls p fc b && checkEdgeRefinementWith fc code bEquiv noDup b)
-
-@[csimp] theorem checkFunction_eq_fast : checkFunction = checkFunctionFast := by
-  funext p fc
-  unfold checkFunction checkFunctionFast
-  cases hp : checkParameters fc
-  · simp
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-    cases hAll : fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList with
-    | nil => rfl
-    | cons b0 rest =>
-      dsimp only
-      simp only [List.all_cons]
-      by_cases hFirst : (checkBlockWithCalls p fc b0 && checkDataRefinement fc b0) = true
-      · simp only [hFirst, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        simp only [Bool.and_eq_true] at hFirst
-        rw [blocksLookupEquivFast_eq, listNoDupFast_eq]
-        have hHead : (checkBlockWithCalls p fc b0 && checkEdgeRefinement fc b0) =
-            decide (EmittedChecksAt fc (generateFuncCodeWithAlloc fc.func fc.alloc)
-              (blocksLookupEquiv fc.func.blocks.toList fc.alloc.orderedBlocks.toList)
-              (listNoDup (fc.alloc.orderedBlocks.toList.map (·.id))) b0) := by
-          rw [← checkEdgeRefinementWith_eq fc b0]
-          unfold checkEdgeRefinementWith
-          simp only [hFirst.1, hFirst.2, Bool.true_and]
-        rw [hHead]
-        simp only [checkEdgeRefinementWith_eq]
-      · simp only [hFirst, Bool.not_false, ↓reduceIte]
-        have hF : (checkBlockWithCalls p fc b0 && checkEdgeRefinement fc b0) = false := by
-          unfold checkEdgeRefinement
-          cases h1 : checkBlockWithCalls p fc b0
-          · simp
-          · cases h2 : checkDataRefinement fc b0
-            · simp
-            · simp_all
-        rw [hF, Bool.false_and]
-
 /-- Program-aware helper placement walk: helper bodies resolve calls against the full program. -/
 def checkProgramHelpers (p : Program) (whole : Array Insn) :
     List (FuncCert × Func) → Nat → Bool
@@ -725,6 +676,29 @@ theorem buildLabelMap_get?_eq_findLabelIdx (insns : Array Insn) (lbl : String) :
   unfold buildLabelMap
   exact h.trans hfind
 
+/-- `checkFunction` with the code of the function generated once. -/
+def checkFunctionFast (p : Program) (fc : FuncCert) : Bool :=
+  checkParameters fc &&
+    let (code, places) := emitOnce fc
+    let labels := buildLabelMap code
+    let bEquiv := blocksLookupEquivFast fc.func.blocks.toList fc.alloc.orderedBlocks.toList
+    let noDup := listNoDupFast (fc.alloc.orderedBlocks.toList.map (·.id))
+    (fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList).all fun b =>
+      checkBlockWithCalls p fc b &&
+      (checkDataRefinementWith (checkTargetWith (labels[·]?) fc b) fc b &&
+        decide (EmittedChecksFrom fc code bEquiv noDup b
+          (termPlace fc.func (labels[·]?) code.size (places.lookup b.id)) True))
+
+@[csimp] theorem checkFunction_eq_fast : checkFunction = checkFunctionFast := by
+  funext p fc
+  unfold checkFunction checkFunctionFast
+  simp only [emitOnce_code, blocksLookupEquivFast_eq, listNoDupFast_eq, buildLabelMap_get?_eq_findLabelIdx]
+  congr 2
+  funext b
+  rw [← (termPc_eq_place fc b).1, ← checkEdgeRefinementWith_eq, checkEdgeRefinementWith,
+    decide_eq_decide.mpr (emittedChecksAt_iff fc _ _ b)]
+  rfl
+
 /-- HashMap-backed label check agreeing with `checkLabels` when given `buildLabelMap whole`. -/
 def checkLabelsWithMap (lmap : Std.HashMap String Nat) (localCode : Array Insn) (offset : Nat) :
     Bool :=
@@ -750,25 +724,45 @@ theorem bodyPcWithMap_eq_bodyPc (W : Array Insn) (fc : FuncCert) (o : Nat) (b : 
     bodyPcWithMap W (buildLabelMap W) fc o b = bodyPc W fc o b := by
   simp only [bodyPcWithMap, bodyPc, buildLabelMap_get?_eq_findLabelIdx]
 
+/-- HashMap-backed statement slice check of a function of `size` instructions, for a terminator at `tpc`. -/
+def checkLayoutAt (W : Array Insn) (lmap : Std.HashMap String Nat) (fc : FuncCert) (o : Nat)
+    (b : Block) (size tpc : Nat) : Bool :=
+  (List.range (size + 1)).any fun c =>
+    let L := blockCode fc b c
+    let a := bodyPcWithMap W lmap fc o b
+    decide (a + L.length = o + tpc) &&
+      checkPlaced W L.toArray a && checkLabelsWithMap lmap L.toArray a
+
 /-- HashMap-backed statement slice check, agreeing with `checkLayout`. -/
 def checkLayoutWithMap (W : Array Insn) (lmap : Std.HashMap String Nat) (fc : FuncCert) (o : Nat)
     (b : Block) : Bool :=
-  (List.range ((generateFuncCodeWithAlloc fc.func fc.alloc).size + 1)).any fun c =>
-    let L := blockCode fc b c
-    let a := bodyPcWithMap W lmap fc o b
-    decide (a + L.length = o + termPc fc b) &&
-      checkPlaced W L.toArray a && checkLabelsWithMap lmap L.toArray a
+  checkLayoutAt W lmap fc o b (generateFuncCodeWithAlloc fc.func fc.alloc).size (termPc fc b)
 
 /-- `checkLayoutWithMap` with `buildLabelMap W` agrees with `checkLayout`. -/
 theorem checkLayoutWithMap_eq_checkLayout (W : Array Insn) (fc : FuncCert) (o : Nat) (b : Block) :
     checkLayoutWithMap W (buildLabelMap W) fc o b = checkLayout W fc o b := by
-  simp only [checkLayoutWithMap, checkLayout, bodyPcWithMap_eq_bodyPc,
+  simp only [checkLayoutWithMap, checkLayoutAt, checkLayout, bodyPcWithMap_eq_bodyPc,
     checkLabelsWithMap_eq_checkLabels]
 
 /-- HashMap-backed function layout check, agreeing with `checkFunctionLayout`. -/
 def checkFunctionLayoutWithMap (W : Array Insn) (lmap : Std.HashMap String Nat) (fc : FuncCert)
     (o : Nat) : Bool :=
   (fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList).all (checkLayoutWithMap W lmap fc o)
+
+/-- `checkFunctionLayoutWithMap` with the code of the function generated once. -/
+def checkFunctionLayoutWithMapFast (W : Array Insn) (lmap : Std.HashMap String Nat) (fc : FuncCert)
+    (o : Nat) : Bool :=
+  let (code, places) := emitOnce fc
+  let labels := buildLabelMap code
+  (fc.func.blocks.toList ++ fc.alloc.orderedBlocks.toList).all fun b =>
+    checkLayoutAt W lmap fc o b code.size (termPlace fc.func (labels[·]?) code.size (places.lookup b.id))
+
+@[csimp] theorem checkFunctionLayoutWithMap_eq_fast :
+    checkFunctionLayoutWithMap = checkFunctionLayoutWithMapFast := by
+  funext W lmap fc o
+  unfold checkFunctionLayoutWithMap checkFunctionLayoutWithMapFast
+  simp only [emitOnce_code, buildLabelMap_get?_eq_findLabelIdx, ← (termPc_eq_place fc _).1]
+  rfl
 
 /-- `checkFunctionLayoutWithMap` with `buildLabelMap W` agrees with `checkFunctionLayout`. -/
 theorem checkFunctionLayoutWithMap_eq_checkFunctionLayout (W : Array Insn) (fc : FuncCert)

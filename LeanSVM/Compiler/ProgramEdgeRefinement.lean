@@ -143,12 +143,16 @@ instance (fc : FuncCert) (b tb : Block) (args : Array VReg) :
     Decidable (TargetChecks fc b tb args) :=
   decidable_of_iff (targetChecksBool fc b tb args = true) (targetChecksBool_iff fc b tb args)
 
-/-- Resolve targets in the IR and in the actual generated symbolic program. -/
-def checkTarget (fc : FuncCert) (b : Block) (edge : BlockId × Array VReg) : Bool :=
+/-- Resolve targets in the IR and, with `find`, among the labels of the generated code. -/
+@[specialize] def checkTargetWith (find : String → Option Nat) (fc : FuncCert) (b : Block)
+    (edge : BlockId × Array VReg) : Bool :=
   match findBlock? fc.func.blocks.toList edge.1 with
   | none => false
-  | some tb => decide (TargetChecks fc b tb edge.2) &&
-    (findLabelIdx (generateFuncCodeWithAlloc fc.func fc.alloc) (blockLabel fc.func edge.1)).isSome
+  | some tb => decide (TargetChecks fc b tb edge.2) && (find (blockLabel fc.func edge.1)).isSome
+
+/-- Resolve targets in the IR and in the actual generated symbolic program. -/
+def checkTarget (fc : FuncCert) (b : Block) (edge : BlockId × Array VReg) : Bool :=
+  checkTargetWith (findLabelIdx (generateFuncCodeWithAlloc fc.func fc.alloc)) fc b edge
 
 /-- Exact operand-load prefix used by terminator emission. -/
 def operandCode (alloc : AllocResult) : Term → List Insn
@@ -199,17 +203,22 @@ def observeTerm (alloc : AllocResult) (t : Term) (s : MachineState) : IRTermResu
     .retTagWord ((stepAt #[] s1 .exit).regs .r0) ((stepAt #[] s1 .exit).regs .r1)
   | .unreach => .trap
 
-/-- Checks operands, successor arities, destinations, scratch safety, and symbolic labels. -/
-def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
+/-- Checks operands, successor arities, scratch safety, and with `target` each destination. -/
+@[specialize] def checkDataRefinementWith (target : BlockId × Array VReg → Bool) (fc : FuncCert)
+    (b : Block) : Bool :=
   let live := liveAtTerm fc b
   live.all (vregLocValid (alignedBaseStack fc.func.stackAllocBytes) fc.alloc.totalStackBytes fc.alloc) &&
   b.term.usedRegs.toList.all (fun v => live.contains v) &&
-  b.term.edges.all (checkTarget fc b) &&
+  b.term.edges.all target &&
   (operandCode fc.alloc b.term).all moveInsn &&
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLoc fc.alloc r then live.all (fun v => getLoc fc.alloc v != .reg .r5) else true
    | _ => true)
+
+/-- Checks operands, successor arities, destinations, scratch safety, and symbolic labels. -/
+def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
+  checkDataRefinementWith (checkTarget fc b) fc b
 
 private theorem selected_mem (t : Term) (irst : IRState) (tgt : BlockId) (args : Array VReg)
     (h : evalIRTerm t irst = .jump tgt args) : (tgt, args) ∈ t.edges := by
@@ -227,10 +236,10 @@ private theorem checked_moves (fc : FuncCert) (b : Block)
       findLabelIdx (generateFuncCodeWithAlloc fc.func fc.alloc) (blockLabel fc.func tgt) = some pc ∧
       Refines fc outer (lookupLive fc.inCert tb.id ++ tb.params.toList)
         (bindBlockParams tb.params args irst) (execStraight (edgeCode fc tb.params args) m) := by
-  simp only [checkDataRefinement, Bool.and_eq_true] at h
+  simp only [checkDataRefinement, checkDataRefinementWith, Bool.and_eq_true] at h
   have hEdges := h.1.1.2
   have hT := List.all_eq_true.mp hEdges (tgt, args) (selected_mem b.term irst tgt args hTerm)
-  unfold checkTarget at hT
+  unfold checkTarget checkTargetWith at hT
   cases ht : findBlock? fc.func.blocks.toList tgt with
   | none => simp [ht] at hT
   | some tb =>
@@ -325,7 +334,7 @@ private theorem checked_control (fc : FuncCert) (b : Block)
     (outer : UInt64 → Prop)
     (hRef : Refines fc outer (liveAtTerm fc b) irst (dataState s)) :
     observeTerm fc.alloc b.term s = evalIRTerm b.term irst := by
-  simp only [checkDataRefinement, Bool.and_eq_true, List.all_eq_true,
+  simp only [checkDataRefinement, checkDataRefinementWith, Bool.and_eq_true, List.all_eq_true,
     List.contains_eq_mem, decide_eq_true_eq] at h
   have hVal (v : VReg) (hv : v ∈ b.term.usedRegs.toList) :
       readLoc (dataState s) (getLoc fc.alloc v) = irst.vregs v :=
@@ -443,7 +452,7 @@ private theorem checked_prefix (fc : FuncCert) (b : Block)
     (hRef : Refines fc outer (liveAtTerm fc b) irst (dataState s)) :
     Refines fc outer (liveAtTerm fc b) irst
       (dataState (runMoves (operandCode fc.alloc b.term) s)) := by
-  simp only [checkDataRefinement, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkDataRefinement, checkDataRefinementWith, Bool.and_eq_true, List.all_eq_true] at h
   rw [runMoves_data _ _ (List.all_eq_true.mpr h.1.2)]
   have h0 (v : VReg) (hv : v ∈ liveAtTerm fc b) : getLoc fc.alloc v ≠ .reg .r0 :=
     (vregLocValid_sound _ _ _ _ (h.1.1.1.1 v hv)).2.1
@@ -769,15 +778,13 @@ def checkArmAt (fc : FuncCert) (code : Array Insn) (b : Block) (dpc : Nat)
 def checkArm (fc : FuncCert) (b : Block) (arm : Bool × BlockId × Array VReg) : Bool :=
   checkArmAt fc (generateFuncCodeWithAlloc fc.func fc.alloc) b (dispatchPc fc b) arm
 
-/-- Structural block correspondence and emitted-path validation with per-function hoisted
-    code generation and structural checks. -/
-def EmittedChecksAt (fc : FuncCert) (code : Array Insn)
-    (bEquiv noDup : Bool) (b : Block) : Prop :=
+/-- Structural block correspondence and emitted-path validation for a terminator at `tpc`, where
+    `same` says that the code up to there is the marked code. -/
+def EmittedChecksFrom (fc : FuncCert) (code : Array Insn) (bEquiv noDup : Bool) (b : Block)
+    (tpc : Nat) (same : Prop) : Prop :=
   bEquiv = true ∧
   noDup = true ∧
   (findBlock? fc.func.blocks.toList b.id == some b) = true ∧
-  let marked := markedCode fc b
-  let tpc := termPcOf fc b marked
   let dpc := tpc + (operandCode fc.alloc b.term).length
   checkPath code (code.size + 1) tpc (operandCode fc.alloc b.term) dpc = true ∧
   (termArms b.term).all (checkArmAt fc code b dpc) = true ∧
@@ -785,7 +792,20 @@ def EmittedChecksAt (fc : FuncCert) (code : Array Insn)
    | .ret _ | .retTagWord _ _ => decide (code[dpc]? = some .exit)
    | .unreach => false
    | _ => true) = true ∧
-  code.toList.take tpc = marked.toList.take tpc
+  same
+
+instance (fc : FuncCert) (code : Array Insn) (bEquiv noDup : Bool) (b : Block) (tpc : Nat)
+    (same : Prop) [Decidable same] : Decidable (EmittedChecksFrom fc code bEquiv noDup b tpc same) := by
+  unfold EmittedChecksFrom
+  infer_instance
+
+/-- Structural block correspondence and emitted-path validation with per-function hoisted
+    code generation and structural checks. -/
+def EmittedChecksAt (fc : FuncCert) (code : Array Insn)
+    (bEquiv noDup : Bool) (b : Block) : Prop :=
+  let marked := markedCode fc b
+  let tpc := termPcOf fc b marked
+  EmittedChecksFrom fc code bEquiv noDup b tpc (code.toList.take tpc = marked.toList.take tpc)
 
 instance (fc : FuncCert) (code : Array Insn) (bEquiv noDup : Bool) (b : Block) :
     Decidable (EmittedChecksAt fc code bEquiv noDup b) := by
@@ -1008,7 +1028,7 @@ theorem checkEdgeRefinement_sound (fc : FuncCert) (b : Block)
       rw [machineRun_succ, hrp, fetched_step code sp .exit hsp hfetch]
     have hw0 : getLoc fc.alloc w ≠ .reg .r0 := by
       have h := hd
-      simp only [checkDataRefinement, Bool.and_eq_true, List.all_eq_true,
+      simp only [checkDataRefinement, checkDataRefinementWith, Bool.and_eq_true, List.all_eq_true,
         List.contains_eq_mem, decide_eq_true_eq] at h
       exact (vregLocValid_sound _ _ _ _ (h.1.1.1.1 w
         (h.1.1.1.2 w (by simp [htw, Term.usedRegs])))).2.1
