@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.ValidateMachineFast
 import LeanSVM.Compiler.ReplayExplain
 import LeanSVM.Compiler.CertifiedIR
 import LeanSVM.Compiler.LowerProgramReplay
