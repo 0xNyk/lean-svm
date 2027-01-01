@@ -20,7 +20,7 @@ in an upstream module without introducing custom axioms, CI MUST run
 `lake env leanchecker --fresh <CheckModule>` (in addition to `#audit_check` and
 `scripts/verify_gate.py`) to replay the entire transitive dependency closure through a fresh
 Lean 4 kernel. That takes one constant per name, so CI MUST also run `scripts/check_copies.lean` on the
-same module (`lean-svm#289`); `scripts/check-kernel.sh` runs both.
+same module (`lean-svm#289`). The script `scripts/check-kernel.sh` runs both.
 -/
 
 set_option autoImplicit false
