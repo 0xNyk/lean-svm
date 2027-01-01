@@ -3535,7 +3535,6 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
         let mut t ← instantiateMVars d.type
         let mut h := d.toExpr
         if d.userName.eraseMacroScopes == valueName then
-          (t, h) ← decidedArm proved t h
           if let some (_, v, x) := t.eq? then
             if x.isFVar && !common x.fvarId! && !mentions (· == x.fvarId!) type then
               ended := ended.push (x, v, h)
@@ -3546,7 +3545,13 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           t := f.beta #[v]
           h ← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f (← mkEqSymm e)) h) t
         out := out.push (t, h, d.userName.eraseMacroScopes)
-      return out
+      -- Also said with the arm that is taken, where this jump knows which: the jumps need not decide the `if` in the
+      -- same way, and what they all have is the form with the `if`, or where they do, the form with the arm.
+      let arms ← out.filterMapM fun (t, h, n) => do
+        unless n == valueName do return none
+        let (t', h') ← decidedArm proved t h
+        return if t' == t then none else some (t', h', n)
+      return out ++ arms
     -- An instance goes with its proposition.
     let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
     -- What is known can be about a value that every jump has a name of its own for.
@@ -3706,6 +3711,10 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, n)
     for (_, p, proofs) in linked do
       unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
+    -- All jumps took the same arm: the equation with the arm says it, and the one with the `if` is left out.
+    assumed := assumed.filter fun (p, _, n) => !(n == valueName && p.eq?.any fun (_, value, x) =>
+      value.isAppOfArity ``ite 5 && assumed.any fun (q, _, _) => q.eq?.any fun (_, arm, y) =>
+        y == x && (arm == value.getArg! 3 || arm == value.getArg! 4))
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     -- What the block will test, of what is passed to it.
