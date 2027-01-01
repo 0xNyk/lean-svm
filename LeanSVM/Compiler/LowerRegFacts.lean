@@ -1366,27 +1366,17 @@ private def intersectFactsFast (first : List RegFact) (rest : List (List RegFact
       | _ => none
     exact ++ widened
 
-private def scanFuncFast (labelTbl : Array (String × Nat)) (rpo : List Block)
-    (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (ent : Array (List RegFact)) :
-    Array (List (List RegFact)) × Array (Nat × List CallSite) :=
-  let initInc : Array (List (List RegFact)) := Array.replicate blocks.size []
-  let (inc, callsRev) := rpo.foldl (fun (inc, calls) pred =>
-    let (fs, sites) := scanAndTransfer (ent[pred.id]?.getD []) pred.stmts.toList
-    let calls' := sites.foldl (fun acc site =>
-      match lookupLabel labelTbl site.1 with
-      | some ci => (ci, site) :: acc
-      | none => acc) calls
-    let inc' := (edges pred.term).foldl (fun acc edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        acc.set! edge.target (out :: acc[edge.target]?.getD [])
-      | _ => acc) inc
-    (inc', calls')) (initInc, [])
-  (inc, groupByNat callsRev.reverse)
+/-- The calls of a function by callee, each with the facts at its place. `ent` has the facts at the entry of each
+    block. -/
+private def callsOfFunc (labelTbl : Array (String × Nat)) (rpo : List Block) (ent : Array (List RegFact)) :
+    Array (Nat × List CallSite) :=
+  groupByNat <| List.reverse <| rpo.foldl (init := []) fun calls b =>
+    if b.stmts.toList.any fun s => (callee? s).isSome then
+      (scanAndTransfer (ent[b.id]?.getD []) b.stmts.toList).2.foldl (fun acc site =>
+        match lookupLabel labelTbl site.1 with
+        | some ci => (ci, site) :: acc
+        | none => acc) calls
+    else calls
 
 private def upsertEdgeFacts (k : Nat) (v : List RegFact) :
     List (Nat × List RegFact) → List (Nat × List RegFact)
@@ -1444,67 +1434,80 @@ private def rpoBlocks (f : Func) (blocks : Array (Option Block)) : List Block :=
     let rpoIds := rpoOrderAux blocks (n * 4 + 16) [(0, succs0)] vis0 []
     rpoIds.filterMap fun id => (blocks[id]?.getD none)
 
+/-- `inc` has, for each block, the facts that arrive on each edge into it. This replaces the ones on the edges out of
+    `pred`, whose entry has the facts `entry`. -/
+private def sendFacts (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (pred : Block)
+    (entry : List RegFact) (inc : Array (List (Nat × List RegFact))) : Array (List (Nat × List RegFact)) :=
+  let fs := transferBlock entry pred.stmts.toList
+  ((edges pred.term).foldl (fun (acc, idx) edge =>
+    match blocks[edge.target]? with
+    | some (some target) =>
+      let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
+      let out := match keepRegs with
+        | none => rawOut
+        | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
+      let key := pred.id * 4 + idx
+      (acc.set! edge.target (upsertEdgeFacts key out (acc[edge.target]?.getD [])), idx + 1)
+    | _ => (acc, idx + 1)) (inc, 0)).1
+
+/-- One pass over the blocks of a function. `dirty` marks the blocks whose incoming facts were sent again since their
+    last visit; the others keep their entry. The `Bool` of the result says whether an entry changed. -/
 private def gaussSeidelPass (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
     (incomingSites : List CallSite) (ent : Array (List RegFact))
-    (inc : Array (List (Nat × List RegFact))) :
-    Array (List RegFact) × Array (List (Nat × List RegFact)) × Bool :=
-  rpo.foldl (fun (eAcc, iAcc, ch) pred =>
-    let newB := computeBlockEntry optimistic fi f incomingSites pred.id (iAcc[pred.id]?.getD [])
-    let (eAcc1, ch1, curFs) :=
-      if newB != (eAcc[pred.id]?.getD []) then (eAcc.set! pred.id newB, true, newB)
-      else (eAcc, ch, eAcc[pred.id]?.getD [])
-    let fs := transferBlock curFs pred.stmts.toList
-    let iAcc1 := ((edges pred.term).foldl (fun (acc, idx) edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        let key := pred.id * 4 + idx
-        (acc.set! edge.target (upsertEdgeFacts key out (acc[edge.target]?.getD [])), idx + 1)
-      | _ => (acc, idx + 1)) (iAcc, 0)).1
-    (eAcc1, iAcc1, ch1)) (ent, inc, false)
+    (inc : Array (List (Nat × List RegFact))) (dirty : Array Bool) :
+    Array (List RegFact) × Array (List (Nat × List RegFact)) × Array Bool × Bool :=
+  rpo.foldl (fun (ent, inc, dirty, changed) b =>
+    if !(dirty[b.id]?.getD false) then (ent, inc, dirty, changed)
+    else
+      let dirty := dirty.set! b.id false
+      let entry := computeBlockEntry optimistic fi f incomingSites b.id (inc[b.id]?.getD [])
+      if entry == ent[b.id]?.getD [] then (ent, inc, dirty, changed)
+      else (ent.set! b.id entry, sendFacts blocks keepRegs b entry inc,
+        (edges b.term).foldl (fun acc edge => acc.set! edge.target true) dirty, true))
+    (ent, inc, dirty, false)
 
+/-- Passes until one changes no entry. The `Bool` of the result says whether that happened within the fuel. -/
 private def gaussSeidelLoop (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
     (incomingSites : List CallSite) :
-    Nat → Array (List RegFact) → Array (List (Nat × List RegFact)) → Array (List RegFact)
-  | 0, ent, _ => ent
-  | fuel + 1, ent, inc =>
-    let (ent1, inc1, ch) := gaussSeidelPass optimistic fi f blocks rpo keepRegs incomingSites ent inc
-    if !ch then ent1
-    else gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites fuel ent1 inc1
+    Nat → Array (List RegFact) → Array (List (Nat × List RegFact)) → Array Bool → Array (List RegFact) × Bool
+  | 0, ent, _, _ => (ent, false)
+  | fuel + 1, ent, inc, dirty =>
+    let (ent1, inc1, dirty1, changed) :=
+      gaussSeidelPass optimistic fi f blocks rpo keepRegs incomingSites ent inc dirty
+    if !changed then (ent1, true)
+    else gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites fuel ent1 inc1 dirty1
 
 private def convergeFuncFast (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
     (oldEnt : Array (List RegFact)) (incomingSites : List CallSite) :
     Array (List RegFact) × Bool :=
-  let initInc : Array (List (Nat × List RegFact)) := Array.replicate blocks.size []
-  let inc0 := rpo.foldl (fun iAcc pred =>
-    let fs := transferBlock (oldEnt[pred.id]?.getD []) pred.stmts.toList
-    ((edges pred.term).foldl (fun (acc, idx) edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        let key := pred.id * 4 + idx
-        (acc.set! edge.target (upsertEdgeFacts key out (acc[edge.target]?.getD [])), idx + 1)
-      | _ => (acc, idx + 1)) (iAcc, 0)).1) initInc
-  let maxPasses := blocks.size + 4
-  let finalEnt := gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites maxPasses oldEnt inc0
-  (finalEnt, finalEnt != oldEnt)
+  let inc0 := rpo.foldl (fun inc b => sendFacts blocks keepRegs b (oldEnt[b.id]?.getD []) inc)
+    (Array.replicate blocks.size [])
+  gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites (blocks.size + 4) oldEnt inc0
+    (Array.replicate blocks.size true)
 
+/-- Whether new facts `incomingSites` from the callers leave the entries `ent` of a function as they are, when `ent`
+    is the result of a search that came to its end. The callers' facts are read in one place only, the entry of
+    block 0, and every other entry follows from the blocks before it. So if block 0 gets the entry it has, the search
+    would compute all others again and change none. A function that jumps back to block 0 is always searched again:
+    there the entry also depends on the facts on those edges. -/
+private def entriesStay (optimistic : Bool) (fi : Nat) (f : Func) (rpo : List Block)
+    (ent : Array (List RegFact)) (incomingSites : List CallSite) : Bool :=
+  computeBlockEntry optimistic fi f incomingSites 0 [] == ent[0]?.getD [] &&
+    rpo.all fun b => (edges b.term).all fun edge => edge.target != 0
+
+/-- Takes one function after the other from the queue, searches its entries and puts its callees back in the queue
+    when the facts at its calls changed. `converged` marks the functions whose search came to its end in this phase;
+    `entriesStay` says when such a function needs no second one. -/
 private def workLoopFast (funcs : Array (Func × Array (Option Block) × List Block × Option (Array Bool)))
     (labelTbl : Array (String × Nat)) (calleesOf callersOf : Array (List Nat))
     (optimistic : Bool) :
     Nat → List Nat → List Nat → Array Bool → Array (Array (List RegFact)) →
-    Array (Array (Nat × List CallSite)) → Array (Array (List RegFact))
-  | 0, _, _, _, entries, _ => entries
-  | fuel + 1, queue, back, inQueue, entries, emitted =>
+    Array (Array (Nat × List CallSite)) → Array Bool → Array (Array (List RegFact))
+  | 0, _, _, _, entries, _, _ => entries
+  | fuel + 1, queue, back, inQueue, entries, emitted, converged =>
     let pop? := match queue with
       | x :: xs => some (x, xs, back)
       | [] => match back.reverse with
@@ -1515,25 +1518,27 @@ private def workLoopFast (funcs : Array (Func × Array (Option Block) × List Bl
     | some (fi, q', b') =>
       let inQ0 := inQueue.set! fi false
       match funcs[fi]? with
-      | none => workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b' inQ0 entries emitted
+      | none => workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b' inQ0 entries emitted converged
       | some (f, blocks, rpo, keepRegs) =>
         let oldEnt := entries[fi]?.getD #[]
         let incomingSites : List CallSite :=
           if fi == 0 then [] else
             (callersOf[fi]?.getD []).foldl (fun acc caller =>
               acc ++ lookupNat (emitted[caller]?.getD #[]) fi) []
-        let (newEnt, entChanged) :=
-          convergeFuncFast optimistic fi f blocks rpo keepRegs oldEnt incomingSites
-        let entries1 := if entChanged then entries.set! fi newEnt else entries
-        let finalCalls := (scanFuncFast labelTbl rpo blocks keepRegs newEnt).2
-        let (emitted1, inQ2, b2) :=
-          if finalCalls != (emitted[fi]?.getD #[]) then
-            let em1 := emitted.set! fi finalCalls
-            (calleesOf[fi]?.getD []).foldl (fun (e, iq, bk) ci =>
-              if !(iq[ci]?.getD false) then (e, iq.set! ci true, ci :: bk) else (e, iq, bk))
-              (em1, inQ0, b')
-          else (emitted, inQ0, b')
-        workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b2 inQ2 entries1 emitted1
+        if converged[fi]?.getD false && entriesStay optimistic fi f rpo oldEnt incomingSites then
+          workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b' inQ0 entries emitted converged
+        else
+          let (newEnt, done) := convergeFuncFast optimistic fi f blocks rpo keepRegs oldEnt incomingSites
+          let finalCalls := callsOfFunc labelTbl rpo newEnt
+          let (emitted1, inQ2, b2) :=
+            if finalCalls != (emitted[fi]?.getD #[]) then
+              let em1 := emitted.set! fi finalCalls
+              (calleesOf[fi]?.getD []).foldl (fun (e, iq, bk) ci =>
+                if !(iq[ci]?.getD false) then (e, iq.set! ci true, ci :: bk) else (e, iq, bk))
+                (em1, inQ0, b')
+            else (emitted, inQ0, b')
+          workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b2 inQ2 (entries.set! fi newEnt)
+            emitted1 (converged.set! fi done)
 
 /-- Dependency-driven worklist inference using O(1) array block/function indexing, O(log H)
 callee label lookup, RPO Gauss-Seidel intra-procedural convergence, and per-caller binary-searched
@@ -1571,11 +1576,11 @@ private def inferRegFactsFast (p : Program) (budget : Option Nat := none) : RegF
       Array (Array (List RegFact)) :=
     let initEmitted := (List.range nFuncs).foldl (fun em fi =>
       match funcs[fi]? with
-      | some (_, blocks, rpo, keepRegs) =>
-        em.set! fi (scanFuncFast labelTbl rpo blocks keepRegs (initEntries[fi]?.getD #[])).2
+      | some (_, _, rpo, _) => em.set! fi (callsOfFunc labelTbl rpo (initEntries[fi]?.getD #[]))
       | none => em) (Array.replicate nFuncs #[])
     workLoopFast funcs labelTbl calleesOf callersOf optimistic maxPops
       (List.range nFuncs) [] (Array.replicate nFuncs true) initEntries initEmitted
+      (Array.replicate nFuncs false)
   let emptyEntries := (funcs.toList.map fun (_, blocks, _, _) => Array.replicate blocks.size []).toArray
   let opt := runPhase true emptyEntries
   let cons := runPhase false opt
